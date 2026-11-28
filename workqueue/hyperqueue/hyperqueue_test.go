@@ -99,7 +99,7 @@ func TestProcess_routesToSingleBackend(t *testing.T) {
 		t.Fatalf("New() error = %v", err)
 	}
 
-	ctx := context.Background()
+	ctx := t.Context()
 	key := fmt.Sprintf("test-key-%d", rand.Int64())
 
 	if _, err := srv.Process(ctx, &workqueue.ProcessRequest{Key: key}); err != nil {
@@ -128,7 +128,7 @@ func TestGetKeyState_routesToSingleBackend(t *testing.T) {
 		t.Fatalf("New() error = %v", err)
 	}
 
-	ctx := context.Background()
+	ctx := t.Context()
 	key := fmt.Sprintf("test-key-%d", rand.Int64())
 
 	state, err := srv.GetKeyState(ctx, &workqueue.GetKeyStateRequest{Key: key})
@@ -162,7 +162,7 @@ func TestConsistentRouting(t *testing.T) {
 		t.Fatalf("New() error = %v", err)
 	}
 
-	ctx := context.Background()
+	ctx := t.Context()
 
 	for range 100 {
 		key := fmt.Sprintf("test-key-%d", rand.Int64())
@@ -214,7 +214,7 @@ func TestDistribution(t *testing.T) {
 		t.Fatalf("New() error = %v", err)
 	}
 
-	ctx := context.Background()
+	ctx := t.Context()
 	expectedPerShard := float64(numKeys) / float64(numShards)
 
 	for range numKeys {
@@ -243,7 +243,7 @@ func TestProcess_surfacesBackendErrors(t *testing.T) {
 		t.Fatalf("New() error = %v", err)
 	}
 
-	_, err = srv.Process(context.Background(), &workqueue.ProcessRequest{Key: "test-key"})
+	_, err = srv.Process(t.Context(), &workqueue.ProcessRequest{Key: "test-key"})
 	if err == nil {
 		t.Fatal("Process() error = nil, wanted error")
 	}
@@ -261,7 +261,7 @@ func TestGetKeyState_surfacesBackendErrors(t *testing.T) {
 		t.Fatalf("New() error = %v", err)
 	}
 
-	_, err = srv.GetKeyState(context.Background(), &workqueue.GetKeyStateRequest{Key: "test-key"})
+	_, err = srv.GetKeyState(t.Context(), &workqueue.GetKeyStateRequest{Key: "test-key"})
 	if err == nil {
 		t.Fatal("GetKeyState() error = nil, wanted error")
 	}
@@ -284,7 +284,7 @@ func TestProcess_routesErrorToCorrectShard(t *testing.T) {
 		t.Fatalf("New() error = %v", err)
 	}
 
-	ctx := context.Background()
+	ctx := t.Context()
 
 	// Find a key that routes to shard 1 (the failing one)
 	var keyForShard1 string
@@ -325,7 +325,7 @@ func TestGetKeyState_routesErrorToCorrectShard(t *testing.T) {
 		t.Fatalf("New() error = %v", err)
 	}
 
-	ctx := context.Background()
+	ctx := t.Context()
 
 	// Find a key that routes to shard 2 (the failing one)
 	var keyForShard2 string
