@@ -103,9 +103,13 @@ func TestExecutorRunsTurnToolCallsConcurrently(t *testing.T) {
 	}
 
 	// bump records that a handler ran and tracks the maximum number of handlers
-	// in flight at once. The 50ms hold guarantees an observable overlap window
-	// when the dispatch is concurrent; sequential dispatch would never exceed 1.
+	// in flight at once. Each handler blocks until both have arrived, which
+	// guarantees an overlap when dispatch is concurrent; sequential dispatch
+	// never releases the barrier and is cut off by the bounded context.
 	var ran, inFlight, maxInFlight atomic.Int32
+	waitCtx, cancelWait := context.WithTimeout(t.Context(), 10*time.Second)
+	t.Cleanup(cancelWait)
+	both := make(chan struct{})
 	bump := func() {
 		cur := inFlight.Add(1)
 		for {
@@ -114,7 +118,13 @@ func TestExecutorRunsTurnToolCallsConcurrently(t *testing.T) {
 				break
 			}
 		}
-		time.Sleep(50 * time.Millisecond)
+		if cur >= 2 {
+			close(both)
+		}
+		select {
+		case <-both:
+		case <-waitCtx.Done():
+		}
 		inFlight.Add(-1)
 		ran.Add(1)
 	}
