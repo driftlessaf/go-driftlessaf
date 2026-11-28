@@ -124,7 +124,7 @@ func TestEnvDecode(t *testing.T) {
 			})
 			if tt.wantErr {
 				if err == nil {
-					t.Fatal("expected error, got nil")
+					t.Fatal("err: got = nil, want error")
 				}
 				return
 			}
@@ -132,7 +132,7 @@ func TestEnvDecode(t *testing.T) {
 				t.Fatalf("unexpected error: %v", err)
 			}
 			if cfg.Mode != tt.want {
-				t.Errorf("mode: got = %d, wanted = %d", cfg.Mode, tt.want)
+				t.Errorf("mode: got = %d, want = %d", cfg.Mode, tt.want)
 			}
 		})
 	}
