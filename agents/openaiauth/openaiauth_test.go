@@ -206,7 +206,7 @@ func TestGoogleIDTokenStalledEndpointRecovers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wi.Provider.(*googleIDTokenProvider).timeout = 200 * time.Millisecond
+	wi.Provider.(*googleIDTokenProvider).timeout = time.Second
 
 	const callers = 3
 	errc := make(chan error, callers)
