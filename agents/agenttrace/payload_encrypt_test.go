@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"chainguard.dev/driftlessaf/agents/agenttrace/payloadcrypt"
+	"chainguard.dev/driftlessaf/agents/note"
 	"github.com/google/go-cmp/cmp"
 )
 
@@ -241,5 +242,40 @@ func TestSealHandlesNullAndAbsentFields(t *testing.T) {
 	// empty-string input_prompt is non-null, so it seals; ensure it round-trips.
 	if got := string(openField(t, obj["input_prompt"], true)); got != `""` {
 		t.Errorf("empty input_prompt round-trip: %s", got)
+	}
+}
+
+// Notes are the BigQuery join key, so both payload transforms must pass them through.
+func TestSensitiveTraceFieldsKeepNotes(t *testing.T) {
+	tracer := &mockTracer[string]{traces: &[]*Trace[string]{}}
+	trace := tracer.NewTrace(t.Context(), randomString())
+	if err := trace.RecordNote(note.Note{Key: randomString(), Run: 2, Name: randomString(), Author: randomString()}); err != nil {
+		t.Fatalf("RecordNote: %v", err)
+	}
+	raw, err := json.Marshal(trace)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	enc := testEncryptor(t)
+
+	for name, transform := range map[string]func([]byte) ([]byte, error){
+		"omit": omitSensitiveTraceFields,
+		"seal": func(raw []byte) ([]byte, error) { return sealSensitiveTraceFields(t.Context(), enc, raw) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, err := transform(raw)
+			if err != nil {
+				t.Fatalf("transform: %v", err)
+			}
+			var got struct {
+				Notes []NoteRef `json:"notes"`
+			}
+			if err := json.Unmarshal(out, &got); err != nil {
+				t.Fatalf("Unmarshal: %v", err)
+			}
+			if diff := cmp.Diff(trace.Notes, got.Notes); diff != "" {
+				t.Errorf("notes (-want, +got):\n%s", diff)
+			}
+		})
 	}
 }

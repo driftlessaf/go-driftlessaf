@@ -25,7 +25,7 @@ SPDX-License-Identifier: Apache-2.0
 //	orgs/example/key_harden%3Awidget/run_1/name_fix_plan/author_claude
 //	orgs/example/key_harden%3Awidget/run_1/name_fix_plan/author_          <- the shared scope
 //
-// The layout is the reordered form of SkillChain2's proven skillstate paths, so
+// The layout is the reordered form of skillchain's skillstate paths, so
 // one prefix scan gathers a step's notes across every author — the common
 // fan-in.
 //

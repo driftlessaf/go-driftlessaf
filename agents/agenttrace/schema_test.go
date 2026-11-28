@@ -106,6 +106,10 @@ func TestAgentTraceSchemaMatchesStruct(t *testing.T) {
 		tags: jsonTags(reflect.TypeFor[ReasoningContent]()),
 		cols: fieldsOf(cols, "reasoning"),
 	}, {
+		name: "notes",
+		tags: jsonTags(reflect.TypeFor[NoteRef]()),
+		cols: fieldsOf(cols, "notes"),
+	}, {
 		name: "exec_context",
 		tags: jsonTags(reflect.TypeFor[ExecutionContext]()),
 		cols: fieldsOf(cols, "exec_context"),

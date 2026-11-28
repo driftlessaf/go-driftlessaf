@@ -94,5 +94,17 @@
   {"name": "output_tokens", "type": "INTEGER", "mode": "NULLABLE"},
   {"name": "cache_read_tokens", "type": "INTEGER", "mode": "NULLABLE"},
   {"name": "cache_creation_tokens", "type": "INTEGER", "mode": "NULLABLE"},
-  {"name": "client_region", "type": "STRING", "mode": "NULLABLE"}
+  {"name": "client_region", "type": "STRING", "mode": "NULLABLE"},
+  {
+    "name": "notes",
+    "type": "RECORD",
+    "mode": "REPEATED",
+    "fields": [
+      {"name": "ref", "type": "STRING", "mode": "NULLABLE"},
+      {"name": "key", "type": "STRING", "mode": "NULLABLE"},
+      {"name": "run", "type": "INTEGER", "mode": "NULLABLE"},
+      {"name": "name", "type": "STRING", "mode": "NULLABLE"},
+      {"name": "author", "type": "STRING", "mode": "NULLABLE"}
+    ]
+  }
 ]

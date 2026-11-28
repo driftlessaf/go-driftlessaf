@@ -17,7 +17,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
+	"chainguard.dev/driftlessaf/agents/note"
 	"github.com/chainguard-dev/clog"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -368,6 +370,10 @@ type Trace[T any] struct {
 	// as the driftlessaf.suspension.reason span attribute.
 	SuspensionReason string `json:"suspension_reason,omitempty"`
 
+	// Notes addresses the notes this step Put to a note.Store, never their
+	// bodies. Set by RecordNote; stored and exported in plaintext, never sealed.
+	Notes []NoteRef `json:"notes,omitempty"`
+
 	// mu protects mutable fields during the build-up phase (concurrent
 	// tool calls). After Complete the trace is immutable.
 	mu sync.Mutex
@@ -541,6 +547,69 @@ func (t *Trace[T]) RecordClientRegion(region string) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.ClientRegion = region
+	return nil
+}
+
+// NoteRef addresses one note a step wrote: its note.Ref digest plus the
+// coordinates note.Store.Get resolves it by. It never carries the body.
+// Ref is note.Ref of the coordinates, stored as a join key for BigQuery and OTel.
+// The coordinates resolve only in the store the writer used, which the trace
+// does not record, so a reader must already know that store, for example from
+// the agent's configuration.
+type NoteRef struct {
+	Ref    string `json:"ref"`
+	Key    string `json:"key"`
+	Run    int    `json:"run"`
+	Name   string `json:"name"`
+	Author string `json:"author"`
+}
+
+// noteEventName is the root-span event RecordNote adds for each note.
+const noteEventName = "driftlessaf.note"
+
+// RecordNote records that the step Put n, as a NoteRef on Notes and a root-span
+// event; recording the same coordinates again is a no-op. It errors on an
+// invalid or non-UTF-8 note, or once the trace finishes.
+//
+// Coordinates are stored and exported in plaintext, so they must not carry
+// prompt- or submission-derived text.
+func (t *Trace[T]) RecordNote(n note.Note) error {
+	if err := n.Validate(); err != nil {
+		return fmt.Errorf("record note: %w", err)
+	}
+	// JSON encoding replaces invalid UTF-8, which would detach Ref from the coordinates.
+	for _, c := range []struct{ field, value string }{{"Key", n.Key}, {"Name", n.Name}, {"Author", n.Author}} {
+		if !utf8.ValidString(c.value) {
+			return fmt.Errorf("record note: %s is not valid UTF-8", c.field)
+		}
+	}
+	ref := NoteRef{
+		Ref:    note.Ref(n.Key, n.Run, n.Name, n.Author),
+		Key:    n.Key,
+		Run:    n.Run,
+		Name:   n.Name,
+		Author: n.Author,
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	// Checked under mu so the event lands before complete or Suspend ends the span.
+	if t.finalized {
+		return errors.New("record note: trace has finished")
+	}
+	// Store.Put overwrites, so a repeated Put is still one note.
+	if slices.ContainsFunc(t.Notes, func(r NoteRef) bool { return r.Ref == ref.Ref }) {
+		return nil
+	}
+	t.Notes = append(t.Notes, ref)
+	if t.span != nil {
+		t.span.AddEvent(noteEventName, oteltrace.WithAttributes(
+			attribute.String("driftlessaf.note.ref", ref.Ref),
+			attribute.String("driftlessaf.note.key", ref.Key),
+			attribute.Int("driftlessaf.note.run", ref.Run),
+			attribute.String("driftlessaf.note.name", ref.Name),
+			attribute.String("driftlessaf.note.author", ref.Author),
+		))
+	}
 	return nil
 }
 
@@ -1266,6 +1335,13 @@ func (t *Trace[T]) String() string {
 		fmt.Fprintf(&sb, "  Result: %s\n", resultStr)
 	default:
 		sb.WriteString("  Result: <nil>\n")
+	}
+
+	if len(t.Notes) > 0 {
+		fmt.Fprintf(&sb, "\nNotes (%d):\n", len(t.Notes))
+		for _, n := range t.Notes {
+			fmt.Fprintf(&sb, "  %s (key %q, run %d, name %q, author %q)\n", n.Ref, n.Key, n.Run, n.Name, n.Author)
+		}
 	}
 
 	// Metadata if present
