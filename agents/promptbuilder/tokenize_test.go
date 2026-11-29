@@ -108,6 +108,8 @@ func TestWalkTemplate(t *testing.T) {
 		expected string
 		wantErr  bool
 		errorMsg string
+
+		resolveErr bool // Makes the resolver fail for the "error" binding
 	}{{ // Valid templates
 		name:     "no bindings",
 		template: "This is a simple template",
@@ -236,18 +238,19 @@ func TestWalkTemplate(t *testing.T) {
 		resolver: map[string]string{"this": val2},
 		expected: "{ not a binding } but " + val2 + " is",
 	}, {
-		name:     "resolver returns error",
-		template: "Test {{error}} case",
-		resolver: map[string]string{}, // Will trigger error in resolver
-		wantErr:  true,
-		errorMsg: "resolver error for",
+		name:       "resolver returns error",
+		template:   "Test {{error}} case",
+		resolver:   map[string]string{},
+		resolveErr: true,
+		wantErr:    true,
+		errorMsg:   "resolver error for",
 	}}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			// Create a resolver function that uses the map or returns an error
 			resolve := func(name string) (string, error) {
-				if tc.name == "resolver returns error" && name == "error" {
+				if tc.resolveErr && name == "error" {
 					return "", fmt.Errorf("resolver error for %s", name)
 				}
 				if val, exists := tc.resolver[name]; exists {
