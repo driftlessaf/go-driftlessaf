@@ -6,7 +6,6 @@ SPDX-License-Identifier: Apache-2.0
 package worktreefs_test
 
 import (
-	"context"
 	"fmt"
 	"io/fs"
 	"math/rand/v2"
@@ -58,7 +57,7 @@ func writeFile(t *testing.T, dir, rel, content string) {
 
 func TestFS(t *testing.T) {
 	cb := initCallbacks(t)
-	fsys := worktreefs.New(context.Background(), cb)
+	fsys := worktreefs.New(t.Context(), cb)
 
 	if err := fstest.TestFS(fsys, "hello.txt", "sub/nested.txt", "sub/deep/file.txt"); err != nil {
 		t.Fatal(err)
@@ -67,7 +66,7 @@ func TestFS(t *testing.T) {
 
 func TestModTime(t *testing.T) {
 	cb := initCallbacks(t)
-	fsys := worktreefs.New(context.Background(), cb)
+	fsys := worktreefs.New(t.Context(), cb)
 	want := time.Unix(0, 0)
 
 	t.Run("Stat", func(t *testing.T) {
@@ -141,7 +140,7 @@ func TestModTime(t *testing.T) {
 
 func TestInvalidPaths(t *testing.T) {
 	cb := initCallbacks(t)
-	fsys := worktreefs.New(context.Background(), cb)
+	fsys := worktreefs.New(t.Context(), cb)
 
 	for _, name := range []string{"", "..", "../escape", "/absolute", "a/../b"} {
 		t.Run(name, func(t *testing.T) {
@@ -163,7 +162,7 @@ func TestInvalidPaths(t *testing.T) {
 
 func TestReadFile(t *testing.T) {
 	cb := initCallbacks(t)
-	fsys := worktreefs.New(context.Background(), cb)
+	fsys := worktreefs.New(t.Context(), cb)
 
 	data, err := fsys.ReadFile("hello.txt")
 	if err != nil {
@@ -184,7 +183,7 @@ func TestReadFile(t *testing.T) {
 
 func TestNonexistent(t *testing.T) {
 	cb := initCallbacks(t)
-	fsys := worktreefs.New(context.Background(), cb)
+	fsys := worktreefs.New(t.Context(), cb)
 
 	if _, err := fsys.Open("does-not-exist.txt"); err == nil {
 		t.Error("Open nonexistent: got = nil, wanted = error")
