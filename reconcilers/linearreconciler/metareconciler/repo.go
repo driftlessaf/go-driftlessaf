@@ -87,9 +87,9 @@ func fetchRepoTarget(ctx context.Context, client *linearreconciler.Client, rawUR
 
 // splitOwnerRepo parses an "owner/repo" string into its components.
 func splitOwnerRepo(repo string) (owner, name string, err error) {
-	parts := strings.SplitN(repo, "/", 2)
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+	owner, name, ok := strings.Cut(repo, "/")
+	if !ok || owner == "" || name == "" {
 		return "", "", fmt.Errorf("invalid repo format %q: expected owner/repo", repo)
 	}
-	return parts[0], parts[1], nil
+	return owner, name, nil
 }
