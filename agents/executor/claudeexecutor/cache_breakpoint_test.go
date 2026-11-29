@@ -76,12 +76,12 @@ func twoTools() map[string]claudetool.Metadata[*testResponse] {
 }
 
 // TestAssembleParamsTransparentWhenOptionsOff is the load-bearing transparency
-// check: with the new opt-in levers unset, the assembled request must be
-// byte-identical to an executor that never knew about them. We compare the
-// default executor (no new options) against one constructed with the new
-// options explicitly defaulted (CacheFirstUserBlock not called,
-// MaxToolCallsBeforeFinalize=0), across the realistic shapes a caller hits:
-// with/without a system prompt and with/without tools.
+// check: with WithCacheFirstUserBlock and WithMaxToolCallsBeforeFinalize
+// unset, the assembled request must be byte-identical to one built without
+// those options. We compare the default executor against one constructed with
+// the options explicitly defaulted (WithCacheFirstUserBlock not called,
+// WithMaxToolCallsBeforeFinalize(0)), across the realistic shapes a caller
+// hits: with/without a system prompt and with/without tools.
 func TestAssembleParamsTransparentWhenOptionsOff(t *testing.T) {
 	t.Parallel()
 
@@ -110,15 +110,15 @@ func TestAssembleParamsTransparentWhenOptionsOff(t *testing.T) {
 				return o
 			}
 
-			// Baseline: the executor as it exists for callers who never set the
-			// new options.
+			// Baseline: the executor for callers who never set
+			// WithCacheFirstUserBlock or WithMaxToolCallsBeforeFinalize.
 			base := newTestExecutor(t, baseOpts()...)
 			baseParams, _, err := base.assembleParams(prompt, "", sh.tools)
 			if err != nil {
 				t.Fatalf("baseline assembleParams: %v", err)
 			}
 
-			// Same executor, but with the new options explicitly at their
+			// Same executor, but with the options explicitly at their
 			// default (off / zero). This must produce identical bytes.
 			withDefaults := newTestExecutor(t, append(baseOpts(),
 				WithMaxToolCallsBeforeFinalize[*testBindable, *testResponse](0),
@@ -129,7 +129,7 @@ func TestAssembleParamsTransparentWhenOptionsOff(t *testing.T) {
 			}
 
 			if got, want := marshalParams(t, defaultParams), marshalParams(t, baseParams); string(got) != string(want) {
-				t.Errorf("request bytes diverged with new options at default:\n got = %s\nwant = %s", got, want)
+				t.Errorf("request bytes diverged with options at default:\n got = %s\nwant = %s", got, want)
 			}
 		})
 	}
