@@ -184,7 +184,7 @@ func TestExecutorRecordsTransientErrorsViaRetryCallback(t *testing.T) {
 	}
 
 	if len(tracer.traces) != 1 || len(tracer.traces[0].Turns) != 1 {
-		t.Fatalf("expected exactly one trace with one turn, got %d traces", len(tracer.traces))
+		t.Fatalf("recorded traces: got = %d, want = 1 trace with 1 turn", len(tracer.traces))
 	}
 	got := tracer.traces[0].Turns[0]
 	if !got.Failed {
