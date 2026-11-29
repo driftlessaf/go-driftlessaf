@@ -6,6 +6,7 @@ SPDX-License-Identifier: Apache-2.0
 package submitresult
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -62,27 +63,17 @@ type Options[Response any] struct {
 }
 
 func (o *Options[Response]) setDefaults() {
-	if o.ToolName == "" {
-		o.ToolName = "submit_result"
-	}
-	if o.Description == "" {
-		o.Description = "Submit the final result and complete the analysis. " +
-			"This call is terminal: it immediately ends the agent loop and the payload you " +
-			"provide becomes the final answer returned to the user. Call it exactly once, with " +
-			"your complete answer. Never call it with placeholder or probe content (e.g. \"test\") " +
-			"to experiment with the schema — the loop terminates on whatever you submit, and your " +
-			"real answer will be lost. If a previous call failed validation, resend the full result " +
-			"with the corrected shape, not a minimal test value."
-	}
-	if o.SuccessMessage == "" {
-		o.SuccessMessage = "Result submitted successfully."
-	}
-	if o.PayloadFieldName == "" {
-		o.PayloadFieldName = "result"
-	}
-	if o.PayloadDescription == "" {
-		o.PayloadDescription = "Structured result payload."
-	}
+	o.ToolName = cmp.Or(o.ToolName, "submit_result")
+	o.Description = cmp.Or(o.Description, "Submit the final result and complete the analysis. "+
+		"This call is terminal: it immediately ends the agent loop and the payload you "+
+		"provide becomes the final answer returned to the user. Call it exactly once, with "+
+		"your complete answer. Never call it with placeholder or probe content (e.g. \"test\") "+
+		"to experiment with the schema — the loop terminates on whatever you submit, and your "+
+		"real answer will be lost. If a previous call failed validation, resend the full result "+
+		"with the corrected shape, not a minimal test value.")
+	o.SuccessMessage = cmp.Or(o.SuccessMessage, "Result submitted successfully.")
+	o.PayloadFieldName = cmp.Or(o.PayloadFieldName, "result")
+	o.PayloadDescription = cmp.Or(o.PayloadDescription, "Structured result payload.")
 	if o.Generator == nil {
 		o.Generator = schema.NewGenerator()
 	}
