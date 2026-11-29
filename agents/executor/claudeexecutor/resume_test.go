@@ -30,9 +30,9 @@ const defaultResumeModel = "claude-sonnet-4-6"
 // liveConfigDigest reproduces the executor's turn-invariant static params for
 // the resume-test configuration — default model, default 8192 max tokens, no
 // tools (empty tool list), default 0.1 temperature, no system prompt — and
-// digests them exactly as buildSuspension/Resume do. Resume now validates the
-// envelope's ConfigDigest unconditionally (an empty digest no longer skips the
-// check), so the fixture must carry the matching value.
+// digests them exactly as buildSuspension/Resume do. Resume validates the
+// envelope's ConfigDigest unconditionally, so the fixture must carry the
+// matching value.
 func liveConfigDigest(t *testing.T) string {
 	t.Helper()
 	digest, err := checkpoint.DigestJSON(anthropic.MessageNewParams{
