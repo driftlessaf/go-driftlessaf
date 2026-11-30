@@ -102,8 +102,8 @@ func TestRefusalWithoutNudgeFailsImmediately(t *testing.T) {
 	if execErr == nil {
 		t.Fatal("Execute: got nil error, want a RefusalError")
 	}
-	var refErr *claudeexecutor.RefusalError
-	if !errors.As(execErr, &refErr) {
+	refErr, ok := errors.AsType[*claudeexecutor.RefusalError](execErr)
+	if !ok {
 		t.Fatalf("Execute error: got %v (%T), want *claudeexecutor.RefusalError", execErr, execErr)
 	}
 	if got, want := refErr.Category, "cyber"; got != want {
@@ -226,8 +226,8 @@ func TestRefusalOnFinalTurnReturnsTypedError(t *testing.T) {
 	if execErr == nil {
 		t.Fatal("Execute: got nil error, want a RefusalError")
 	}
-	var refErr *claudeexecutor.RefusalError
-	if !errors.As(execErr, &refErr) {
+	refErr, ok := errors.AsType[*claudeexecutor.RefusalError](execErr)
+	if !ok {
 		t.Fatalf("Execute error: got %v (%T), want *claudeexecutor.RefusalError", execErr, execErr)
 	}
 	if got, want := refErr.Category, "cyber"; got != want {
