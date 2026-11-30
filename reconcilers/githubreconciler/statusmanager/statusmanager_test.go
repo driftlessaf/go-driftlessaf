@@ -6,7 +6,6 @@ SPDX-License-Identifier: Apache-2.0
 package statusmanager
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -979,7 +978,7 @@ func TestReadOnlyStatusManager(t *testing.T) {
 		},
 	}
 
-	err = session.SetActualState(context.TODO(), "Test", status)
+	err = session.SetActualState(t.Context(), "Test", status)
 	if err == nil {
 		t.Fatal("SetActualState should fail for read-only session")
 	}
