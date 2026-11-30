@@ -109,6 +109,13 @@ type Options struct {
 	// when set.
 	BackoffDelay time.Duration
 
+	// RefundAttempt subtracts the current attempt when requeueing interrupted
+	// work, without clearing earlier failures. The count cannot fall below zero.
+	// A positive Delay without BackoffDelay still resets the entire count.
+	// A backend must support this option before its dispatcher opts in to
+	// dispatcher.WithShutdownContext.
+	RefundAttempt bool
+
 	// NotBeforeFloor, when true, marks NotBefore as a floor that a non-floor
 	// enqueue of the same key cannot dedup to an earlier time. Merge rules for a
 	// queued entry:

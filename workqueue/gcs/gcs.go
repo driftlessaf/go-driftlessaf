@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"strconv"
@@ -963,7 +964,7 @@ func (o *inProgressKey) requeueOnce(ctx context.Context, opts workqueue.Options,
 	}).CopierFrom(o.client.Object(o.attrs.Name).Generation(o.attrs.Generation))
 
 	// Preserve metadata
-	copier.Metadata = o.attrs.Metadata
+	copier.Metadata = maps.Clone(o.attrs.Metadata)
 	if copier.Metadata == nil {
 		copier.Metadata = make(map[string]string)
 	}
@@ -973,6 +974,10 @@ func (o *inProgressKey) requeueOnce(ctx context.Context, opts workqueue.Options,
 	delete(copier.Metadata, ownerMetadataKey)
 	// Set the last attempted time as unix timestamp when requeuing
 	copier.Metadata[lastAttemptedKey] = strconv.FormatInt(time.Now().UTC().Unix(), 10)
+
+	if opts.RefundAttempt {
+		copier.Metadata[attemptsMetadataKey] = strconv.Itoa(max(0, o.attemptsLocked()-1))
+	}
 
 	// Handle custom delay if specified
 	if opts.BackoffDelay > 0 {

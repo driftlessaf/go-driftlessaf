@@ -16,6 +16,8 @@ import (
 
 	"github.com/chainguard-dev/clog"
 	"golang.org/x/sync/errgroup"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"chainguard.dev/driftlessaf/workqueue"
 )
@@ -351,19 +353,15 @@ func handleAsync(ctx context.Context, wq workqueue.Interface, concurrency, batch
 				clog.WarnContextf(ctx, "Failed callback for key %q: %v", oip.Name(), err)
 				attempts := oip.GetAttempts()
 
-				if ctx.Err() != nil && (maxRetry <= 0 || attempts < maxRetry) {
-					// The dispatch context ended while the callback ran: the
-					// dispatcher is shutting down or its dispatch request was cut,
-					// so the callback was interrupted rather than failed. Requeue
-					// on the drain schedule so the key returns shortly on a live
-					// dispatcher, but keep the attempt count (BackoffDelay, not
-					// Delay): a key whose work repeatedly outlives its dispatcher
-					// would otherwise reset to zero each time and never reach the
-					// dead-letter budget. At the budget the interruption falls
-					// through to the dead-letter below.
+				refund := cfg.shutdown != nil && cfg.shutdown.Err() != nil && ctx.Err() == context.Canceled &&
+					(errors.Is(err, context.Canceled) || status.Code(err) == codes.Canceled)
+				if ctx.Err() != nil && workqueue.GetNonRetriableDetails(err) == nil &&
+					(refund || maxRetry <= 0 || attempts < maxRetry) {
+					// A caller's deadline also cancels its HTTP request. Only confirmed
+					// process shutdown can refund this attempt without hiding slow keys.
 					delay := interruptionDelay()
 					clog.InfoContextf(ctx, "Key %q interrupted by dispatcher shutdown (attempt %d), requeueing in %v", oip.Name(), attempts, delay)
-					if err := oip.RequeueWithOptions(cleanupCtx, workqueue.Options{Priority: oip.Priority(), BackoffDelay: delay}); err != nil {
+					if err := oip.RequeueWithOptions(cleanupCtx, workqueue.Options{Priority: oip.Priority(), BackoffDelay: delay, RefundAttempt: refund}); err != nil {
 						return fmt.Errorf("requeue(after interrupted callback) = %w", err)
 					}
 					cfg.errors.emit(cleanupCtx, ErrorContext{

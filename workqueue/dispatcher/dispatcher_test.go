@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"chainguard.dev/driftlessaf/workqueue"
@@ -1214,10 +1215,7 @@ func TestHandleAsync_AppFailure_NotInfrastructure(t *testing.T) {
 	}
 }
 
-// TestHandleAsync_InterruptedByShutdown_ConsumesAttempt proves a callback that
-// fails after the dispatch context ended is requeued with the attempt count
-// kept, so repeated interruptions of one key count toward the retry budget.
-func TestHandleAsync_InterruptedByShutdown_ConsumesAttempt(t *testing.T) {
+func TestHandleAsync_InterruptedByShutdown_RefundsAttempt(t *testing.T) {
 	next := &mockKey{name: "interrupted", attempts: 2}
 	q := &mockQueue{next: []workqueue.QueuedKey{next}}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -1226,7 +1224,7 @@ func TestHandleAsync_InterruptedByShutdown_ConsumesAttempt(t *testing.T) {
 	future := HandleAsync(ctx, q, 1, 0, func(context.Context, string, workqueue.Options) error {
 		cancel() // The dispatch request is cut while the callback is in flight.
 		return context.Canceled
-	}, 5)
+	}, 5, WithShutdownContext(ctx))
 	if err := future(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1236,8 +1234,8 @@ func TestHandleAsync_InterruptedByShutdown_ConsumesAttempt(t *testing.T) {
 	if next.requeueOpts != 1 {
 		t.Fatalf("RequeueWithOptions calls = %d, want 1", next.requeueOpts)
 	}
-	if next.lastReqOpts.BackoffDelay <= 0 || next.lastReqOpts.Delay != 0 {
-		t.Errorf("requeue options = %+v, want a BackoffDelay (attempt kept) and no Delay", next.lastReqOpts)
+	if next.lastReqOpts.BackoffDelay <= 0 || !next.lastReqOpts.RefundAttempt || next.lastReqOpts.Delay != 0 {
+		t.Errorf("requeue options: got = %+v, want backoff with current attempt refunded", next.lastReqOpts)
 	}
 }
 
@@ -1269,37 +1267,63 @@ func TestHandleAsync_InterruptedWithoutRetryBudget_RequeuesOnDrainSchedule(t *te
 	}
 }
 
-// TestHandleAsync_InterruptedAtRetryLimit_DeadLetters proves a key interrupted
-// on its last attempt is dead-lettered rather than requeued forever.
-func TestHandleAsync_InterruptedAtRetryLimit_DeadLetters(t *testing.T) {
+func TestHandleAsync_InterruptedAtRetryLimit_RefundsAttempt(t *testing.T) {
 	next := &mockKey{name: "interrupted", attempts: 5}
 	q := &mockQueue{next: []workqueue.QueuedKey{next}}
 	cap := &captureEmitter{}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-
 	future := HandleAsync(ctx, q, 1, 0, func(context.Context, string, workqueue.Options) error {
 		cancel()
-		return context.Canceled
-	}, 5, withCapture(cap))
+		return status.Error(codes.Canceled, "request canceled")
+	}, 5, withCapture(cap), WithShutdownContext(ctx))
 	if err := future(); err != nil {
-		t.Fatalf("unexpected error: %v", err)
+		t.Fatal(err)
 	}
-	if next.dead != 1 {
-		t.Errorf("dead-lettered %d times, want 1", next.dead)
-	}
-	if next.requeueOpts != 0 {
-		t.Errorf("RequeueWithOptions calls = %d, want 0", next.requeueOpts)
+	if next.dead != 0 || next.requeueOpts != 1 || !next.lastReqOpts.RefundAttempt {
+		t.Errorf("disposition: got dead=%d requeues=%d options=%+v, want refunded requeue", next.dead, next.requeueOpts, next.lastReqOpts)
 	}
 	got := cap.result()
 	if got == nil {
 		t.Fatal("error emitter was not called")
 	}
-	if got.Action != ErrorDeadLettered {
-		t.Errorf("action: got = %v, want = %v", got.Action, ErrorDeadLettered)
+	if got.Action != ErrorRequeued || !got.Infrastructure || got.Attempts != 5 {
+		t.Errorf("error event: got = %+v, want infrastructure requeue at attempt 5", got)
 	}
-	if !got.Infrastructure {
-		t.Error("infrastructure: got = false, want = true (the interruption caused the dead-letter)")
+}
+
+func TestHandleAsync_FailuresDuringCancellation_ConsumeAttempt(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		deadline    bool
+		callbackErr error
+	}{
+		{name: "dispatch deadline", deadline: true, callbackErr: context.Canceled},
+		{name: "application error during cancellation", callbackErr: errors.New("audit failed")},
+		{name: "worker deadline during cancellation", callbackErr: status.Error(codes.DeadlineExceeded, "worker deadline")},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				next := &mockKey{name: "failed", attempts: 5}
+				q := &mockQueue{next: []workqueue.QueuedKey{next}}
+				ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+				defer cancel()
+				future := HandleAsync(ctx, q, 1, 0, func(context.Context, string, workqueue.Options) error {
+					if tt.deadline {
+						time.Sleep(time.Minute)
+					} else {
+						cancel()
+					}
+					return tt.callbackErr
+				}, 5, WithShutdownContext(ctx))
+				if err := future(); err != nil {
+					t.Fatal(err)
+				}
+				if next.dead != 1 || next.requeueOpts != 0 {
+					t.Errorf("disposition: got dead=%d requeues=%d, want permanent failure", next.dead, next.requeueOpts)
+				}
+			})
+		})
 	}
 }
 

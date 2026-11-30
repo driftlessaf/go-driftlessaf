@@ -51,6 +51,11 @@ SPDX-License-Identifier: Apache-2.0
 // When the ingress URL is empty the option is a no-op, making the feature
 // entirely opt-in.
 //
+// With [WithShutdownContext], callbacks canceled by orderly process shutdown
+// requeue on the drain schedule with only that attempt refunded. Earlier
+// failures retain their retry budget. Caller disconnects without shutdown,
+// dispatch deadlines, and orphaned leases after a crash still consume attempts.
+//
 // # Failure-Retry Backoff
 //
 // Every retriable callback failure requeues on a jittered doubling curve:

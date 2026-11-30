@@ -102,6 +102,10 @@ func TestWorkQueue(t *testing.T) {
 		return NewWorkQueue(client.Bucket(bucket), u)
 	})
 
+	conformance.TestRefundAttempt(t, func(u int) workqueue.Interface {
+		return NewWorkQueue(client.Bucket(bucket), u)
+	})
+
 	conformance.TestBackoffDelay(t, func(u int) workqueue.Interface {
 		return NewWorkQueue(client.Bucket(bucket), u)
 	})

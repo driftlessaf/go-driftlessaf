@@ -86,6 +86,7 @@ type Option func(*config)
 
 type config struct {
 	errors           errorEmitter
+	shutdown         context.Context
 	backoff          func(attempts int) time.Duration
 	backoffFloor     func(key string) bool
 	dispatchPeriod   time.Duration
@@ -94,6 +95,14 @@ type config struct {
 	windowFactor     int
 	launched         func(n int)
 	settled          func(started bool)
+}
+
+// WithShutdownContext identifies orderly dispatcher shutdown for retry accounting.
+// ctx must also parent the server's request contexts and cancel only when the
+// process is shutting down. Canceled callbacks then refund their current attempt;
+// caller disconnects without process shutdown still consume the retry budget.
+func WithShutdownContext(ctx context.Context) Option {
+	return func(c *config) { c.shutdown = ctx }
 }
 
 // WithOwnerConcurrency limits the number of active keys owned by the queue's

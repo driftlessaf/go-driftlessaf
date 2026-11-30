@@ -265,6 +265,9 @@ func (o *inProgressKey) RequeueWithOptions(_ context.Context, opts workqueue.Opt
 
 	// Determine the attempt count to use when requeueing
 	attempts := o.attempts
+	if opts.RefundAttempt {
+		attempts = max(0, attempts-1)
+	}
 
 	// Handle custom delay if specified
 	switch {
@@ -282,7 +285,7 @@ func (o *inProgressKey) RequeueWithOptions(_ context.Context, opts workqueue.Opt
 		opts.NotBefore = time.Now().UTC().Add(opts.Delay)
 	case opts.Priority > 0:
 		// If no custom delay and priority is set, use the standard backoff
-		backoffDelay := min(time.Duration(o.attempts*int(workqueue.BackoffPeriod)), workqueue.MaximumBackoffPeriod)
+		backoffDelay := min(time.Duration(attempts*int(workqueue.BackoffPeriod)), workqueue.MaximumBackoffPeriod)
 		opts.NotBefore = time.Now().UTC().Add(backoffDelay)
 	}
 

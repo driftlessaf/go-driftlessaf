@@ -7,6 +7,7 @@ package inmem
 
 import (
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"chainguard.dev/driftlessaf/workqueue"
@@ -33,10 +34,40 @@ func TestWorkQueue(t *testing.T) {
 
 	conformance.TestMaxRetry(t, ctor)
 
+	conformance.TestRefundAttempt(t, ctor)
+
 	conformance.TestBackoffDelay(t, ctor)
 
 	conformance.TestTenantFairness(t, func(limit int, tenant workqueue.TenantFunc) workqueue.Interface {
 		return NewWorkQueue(limit, WithTenant(tenant))
+	})
+}
+
+func TestRefundAttemptPriorityBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		queue := NewWorkQueue(1)
+		const key = "interrupted"
+		if err := queue.Queue(t.Context(), key, workqueue.Options{Priority: 100}); err != nil {
+			t.Fatal(err)
+		}
+		_, queued, _, err := queue.Enumerate(t.Context())
+		if err != nil || len(queued) != 1 {
+			t.Fatalf("queued: got = (%v, %v), want one key", queued, err)
+		}
+		owned, err := queued[0].Start(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := owned.RequeueWithOptions(t.Context(), workqueue.Options{Priority: 100, RefundAttempt: true}); err != nil {
+			t.Fatal(err)
+		}
+		state, err := queue.Get(t.Context(), key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := state.GetNotBeforeTime(), time.Now().Unix(); got != want {
+			t.Errorf("not-before: got = %d, want = %d (immediately eligible)", got, want)
+		}
 	})
 }
 
