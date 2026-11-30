@@ -18,6 +18,7 @@ import (
 	"chainguard.dev/driftlessaf/agents/executor"
 	"chainguard.dev/driftlessaf/agents/toolcall/callbacks"
 	"chainguard.dev/driftlessaf/reconcilers/githubreconciler/changemanager"
+	"chainguard.dev/driftlessaf/reconcilers/githubreconciler/runbudget"
 	"github.com/chainguard-dev/clog"
 	gogit "github.com/go-git/go-git/v5"
 )
@@ -30,14 +31,15 @@ type passEntry struct {
 	summary  string
 }
 
-// passesOutcome carries what runAgentPasses produced: the single combined commit
-// message, one reasoning-log entry per completed pass, and the aggregated
-// no-change explanation across passes (empty when at least one pass changed
-// files or none explained a give-up).
+// passesOutcome carries the commit message, per-pass reasoning, and no-change
+// explanation produced by runAgentPasses.
 type passesOutcome struct {
 	commitMessage     string
 	entries           []passEntry
 	giveUpExplanation string
+	remainingNote     string
+	// An inconclusive verification note alone must not retry a completed no-op.
+	retryNoChanges bool
 }
 
 // runAgentPasses runs the agent over the findings, optionally split into
@@ -49,34 +51,44 @@ type passesOutcome struct {
 // nor prData beyond restoring the request's full finding set on return; the
 // caller applies the entries once it confirms a commit.
 func (r *PRReconciler[Req, Resp, CB]) runAgentPasses(ctx context.Context, wt *gogit.Worktree, cbs CB, request Req, findings []callbacks.Finding, scope passScope) (passesOutcome, error) {
+	agentCtx, cancelAgent := runbudget.AgentContext(ctx)
+	defer cancelAgent()
 	groups := groupsForRequest(any(request), findings)
 	fo, hasFanOut := any(request).(fanOut)
-	withinBudget := budgetChecker(ctx, any(request))
+	withinBudget := budgetChecker(agentCtx, any(request))
 
 	results := make([]Resp, 0, len(groups))
 	completed := make([]FanOutGroup, 0, len(groups))
 	var exhausted []FanOutGroup
+	var deferred []FanOutGroup
+	var remainingNote string
+	var retryNoChanges bool
+	_, _, budgeted := runbudget.Started(ctx)
 	entries := make([]passEntry, 0, len(groups))
 	explanations := make([]string, 0, len(groups))
 
-	for _, g := range groups {
+	for i, g := range groups {
 		if len(results) > 0 && !withinBudget() {
 			clog.InfoContext(ctx, "reconcile budget spent, committing completed fan-out groups", "completed", len(results), "total", len(groups))
+			if budgeted {
+				deferred = groups[i:]
+			}
 			break
 		}
 		if hasFanOut {
 			fo.SetLocalFindings(g.Findings)
 		}
-		// The snapshot lets a pass that runs out of turns be undone without
-		// touching the passes before it.
+		// The snapshot lets an unfinished pass be undone without touching
+		// completed passes.
 		snap, err := snapshotCheckout(wt)
 		if err != nil {
 			return passesOutcome{}, fmt.Errorf("snapshot checkout before agent pass: %w", err)
 		}
 		discard := scope.begin()
-		result, summary, err := r.executeCaptured(ctx, request, cbs)
+		result, summary, err := r.executeCaptured(agentCtx, request, cbs)
 		if err != nil {
-			if !errors.Is(err, executor.ErrMaxTurns) || snap == nil {
+			interrupted := budgetEnded(agentCtx)
+			if (!errors.Is(err, executor.ErrMaxTurns) && !interrupted) || snap == nil {
 				return passesOutcome{}, fmt.Errorf("execute agent: %w", err)
 			}
 			// The pass stopped mid-edit: what it wrote is not a coherent change,
@@ -86,13 +98,31 @@ func (r *PRReconciler[Req, Resp, CB]) runAgentPasses(ctx context.Context, wt *go
 				return passesOutcome{}, fmt.Errorf("execute agent: %w; restoring the checkout after the failed pass: %w", err, rerr)
 			}
 			discard()
+			if interrupted {
+				if len(results) == 0 {
+					return passesOutcome{}, fmt.Errorf("execute agent before any completed pass: %w", err)
+				}
+				clog.InfoContext(ctx, "agent phase ended, preserving completed passes", "end", runbudget.Classify(ctx, agentCtx, err).String(), "completed", len(results))
+				deferred = groups[i:]
+				break
+			}
 			clog.WarnContext(ctx, "agent pass exhausted its turn budget; its edits were reverted", "group", groupLabel(g), "findings", len(g.Findings))
 			exhausted = append(exhausted, g)
 			continue
 		}
-		result, verifySummaries, remaining, err := r.verifyPass(ctx, wt, cbs, request, result, withinBudget, scope)
-		if err != nil {
+		result, verifySummaries, remaining, err := r.verifyPass(agentCtx, wt, cbs, request, result, withinBudget, scope)
+		if err != nil && !errors.Is(err, errBudgetReRunReverted) {
 			return passesOutcome{}, err
+		}
+		stop := err != nil || budgetEnded(agentCtx)
+		if stop {
+			deferred = groups[i+1:]
+		}
+		if errors.Is(err, errBudgetReRunReverted) {
+			retryNoChanges = true
+			remainingNote = fmt.Sprintf("A verification re-run was interrupted; its unfinished edits were reverted. %d verification finding(s) remain for CI.", len(remaining))
+		} else if verifier, ok := any(request).(localVerifier); stop && ok && verifier.MaxLocalRounds() > 0 {
+			remainingNote = "Local verification was cut short; its results may be incomplete."
 		}
 		results = append(results, result)
 		completed = append(completed, g)
@@ -106,6 +136,9 @@ func (r *PRReconciler[Req, Resp, CB]) runAgentPasses(ctx context.Context, wt *go
 			summary = "Family " + g.Key + ":\n" + summary
 		}
 		entries = append(entries, passEntry{headline: commitHeadline(result.GetCommitMessage()), summary: summary})
+		if stop {
+			break
+		}
 	}
 
 	if setter, ok := any(request).(interface{ SetLocalFindings([]callbacks.Finding) }); ok {
@@ -124,12 +157,43 @@ func (r *PRReconciler[Req, Resp, CB]) runAgentPasses(ctx context.Context, wt *go
 	if len(exhausted) > 0 {
 		msg = appendCommitNote(msg, exhaustedNote(exhausted))
 	}
+	if len(deferred) > 0 {
+		var note strings.Builder
+		note.WriteString("Fixer passes left for a later iteration:")
+		for _, g := range deferred {
+			fmt.Fprintf(&note, "\n- %s: %d finding(s)", groupLabel(g), len(g.Findings))
+		}
+		remainingNote = joinSummaries([]string{remainingNote, note.String()})
+	}
+	if remainingNote != "" {
+		msg = appendCommitNote(msg, remainingNote)
+		entries[len(entries)-1].summary = joinSummaries([]string{entries[len(entries)-1].summary, remainingNote})
+	}
 	if fin, ok := any(request).(finalizer); ok && len(results) > 0 {
-		if note := fin.Finalize(ctx, wt); note != "" {
+		publicationCtx, cancelPublication := runbudget.PublicationContext(ctx)
+		defer cancelPublication()
+		if budgeted {
+			// Finalization must leave time for commit, push and the PR update.
+			deadline, _ := publicationCtx.Deadline()
+			var cancelFinalize context.CancelFunc
+			publicationCtx, cancelFinalize = context.WithDeadline(publicationCtx, deadline.Add(-time.Minute))
+			defer cancelFinalize()
+		}
+		if note := fin.Finalize(publicationCtx, wt); note != "" {
 			msg = appendCommitNote(msg, note)
 		}
 	}
-	return passesOutcome{commitMessage: msg, entries: entries, giveUpExplanation: aggregateExplanations(explanations)}, nil
+	retryNoChanges = retryNoChanges || len(deferred) > 0
+	explanation := aggregateExplanations(explanations)
+	if !retryNoChanges {
+		explanation = joinSummaries([]string{explanation, remainingNote})
+	}
+	return passesOutcome{commitMessage: msg, entries: entries, giveUpExplanation: explanation, remainingNote: remainingNote, retryNoChanges: retryNoChanges}, nil
+}
+
+func budgetEnded(ctx context.Context) bool {
+	_, _, enabled := runbudget.Started(ctx)
+	return enabled && ctx.Err() != nil
 }
 
 // executeCaptured runs the agent with trace capture and returns its result and
@@ -149,10 +213,9 @@ func (r *PRReconciler[Req, Resp, CB]) executeCaptured(ctx context.Context, reque
 // is spent. A request that does not opt in returns its input unchanged. It
 // returns the final result, each round's reasoning summary, any findings still
 // open after the cap, and any re-run error (which the caller propagates so a
-// failed re-run's partial edits are never committed). A re-run that exhausts
-// its turn budget is the exception: its edits are reverted to the state before
-// it ran, the pass keeps its result, and the findings it was addressing are
-// reported as remaining.
+// failed re-run's partial edits are never committed). A turn-budget exhaustion
+// reverts that re-run and keeps its earlier result. A run-budget interruption
+// is reverted and reported to the caller to preserve completed work.
 func (r *PRReconciler[Req, Resp, CB]) verifyPass(ctx context.Context, wt *gogit.Worktree, cbs CB, request Req, initial Resp, withinBudget func() bool, scope passScope) (Resp, []string, []callbacks.Finding, error) {
 	lv, ok := any(request).(localVerifier)
 	if !ok || lv.MaxLocalRounds() <= 0 {
@@ -166,13 +229,17 @@ func (r *PRReconciler[Req, Resp, CB]) verifyPass(ctx context.Context, wt *gogit.
 		}
 		discard := scope.begin()
 		res, summary, err := r.executeCaptured(ctx, request, cbs)
-		if err == nil || !errors.Is(err, executor.ErrMaxTurns) || snap == nil {
+		interrupted := budgetEnded(ctx)
+		if err == nil || (!errors.Is(err, executor.ErrMaxTurns) && !interrupted) || snap == nil {
 			return res, summary, err
 		}
 		if rerr := snap.restore(wt); rerr != nil {
 			return res, "", fmt.Errorf("%w; restoring the checkout after the failed re-run: %w", err, rerr)
 		}
 		discard()
+		if interrupted {
+			return res, "", fmt.Errorf("%w: %w", errBudgetReRunReverted, err)
+		}
 		return res, "", errReRunReverted
 	}
 	result, rounds, summaries, remaining, err := runVerification(
@@ -220,6 +287,8 @@ func (s passScope) begin() func() {
 // remaining findings rather than a failed pass.
 var errReRunReverted = errors.New("verification re-run exhausted its turn budget; its edits were reverted")
 
+var errBudgetReRunReverted = errors.New("verification re-run interrupted; its edits were reverted")
+
 // reRunRevertedSummary is the reasoning-log line recorded for a reverted
 // verification re-run.
 const reRunRevertedSummary = "A verification re-run exhausted its turn budget; its edits were reverted and the findings it addressed are left for CI."
@@ -250,15 +319,17 @@ func exhaustedExplanation(groups []FanOutGroup) string {
 
 // budgetChecker returns a predicate reporting whether enough wall-clock time
 // remains to start more work. A request that opts into reconcileBudget under a
-// context with a deadline is bounded to leave at least its margin; anything else
-// is unbounded (the predicate always reports true).
+// context with a deadline or a recorded run budget leaves at least its margin.
+// Other requests are unbounded.
 func budgetChecker(ctx context.Context, request any) func() bool {
 	b, ok := request.(reconcileBudget)
 	if !ok {
 		return func() bool { return true }
 	}
 	margin := b.ReconcileMargin()
-	deadline, hasDeadline := ctx.Deadline()
+	agentCtx, cancelAgent := runbudget.AgentContext(ctx)
+	defer cancelAgent()
+	deadline, hasDeadline := agentCtx.Deadline()
 	if !hasDeadline || margin <= 0 {
 		return func() bool { return true }
 	}

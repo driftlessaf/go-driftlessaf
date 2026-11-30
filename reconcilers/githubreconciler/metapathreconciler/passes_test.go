@@ -142,12 +142,16 @@ func (r *fanResult) GetNoChangeExplanation() string { return r.expl }
 // per-call verify findings), and the once-before-commit finalizer, and records
 // SetLocalFindings and Finalize calls.
 type fanReq struct {
-	findings  []callbacks.Finding
-	groups    []FanOutGroup
-	note      string
-	finalized int
-	rounds    int
-	verify    [][]callbacks.Finding
+	findings         []callbacks.Finding
+	groups           []FanOutGroup
+	note             string
+	finalized        int
+	rounds           int
+	verify           [][]callbacks.Finding
+	finalizeErr      error
+	finalizeDeadline time.Time
+	verifyDelay      time.Duration
+	waitFinalize     bool
 }
 
 func (r *fanReq) Bind(p *promptbuilder.Prompt) (*promptbuilder.Prompt, error) { return p, nil }
@@ -158,6 +162,7 @@ func (r *fanReq) MaxLocalRounds() int                                         { 
 // LocalVerify returns the next scripted finding set, and none once the script
 // is exhausted.
 func (r *fanReq) LocalVerify(context.Context, *gogit.Worktree) []callbacks.Finding {
+	time.Sleep(r.verifyDelay)
 	if len(r.verify) == 0 {
 		return nil
 	}
@@ -166,8 +171,13 @@ func (r *fanReq) LocalVerify(context.Context, *gogit.Worktree) []callbacks.Findi
 	return next
 }
 
-func (r *fanReq) Finalize(context.Context, *gogit.Worktree) string {
+func (r *fanReq) Finalize(ctx context.Context, _ *gogit.Worktree) string {
 	r.finalized++
+	if r.waitFinalize {
+		<-ctx.Done()
+	}
+	r.finalizeErr = ctx.Err()
+	r.finalizeDeadline, _ = ctx.Deadline()
 	return r.note
 }
 
@@ -175,6 +185,7 @@ func (r *fanReq) Finalize(context.Context, *gogit.Worktree) string {
 // by call index, make a call write files under root before it returns and make
 // it fail — like an agent that edited files and then ran out of turns.
 type fanAgent struct {
+	delay   time.Duration
 	perCall []*fanResult
 	calls   int
 	root    string
@@ -185,6 +196,7 @@ type fanAgent struct {
 func (a *fanAgent) Execute(context.Context, *fanReq, fanCB) (*fanResult, error) {
 	call := a.calls
 	a.calls++
+	time.Sleep(a.delay)
 	for name, content := range a.edits[call] {
 		full := filepath.Join(a.root, name)
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {

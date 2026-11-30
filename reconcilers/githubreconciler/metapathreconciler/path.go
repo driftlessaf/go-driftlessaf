@@ -281,6 +281,7 @@ func (r *PRReconciler[Req, Resp, CB]) reconcilePath(ctx context.Context, res *gi
 	// (e.g. allFixed).
 	var giveUpExplanation string
 	var agentRan bool
+	var retryNoChanges bool
 
 	// Upsert PR with changes (analyzer fixes, agent fixes, or both). prData is
 	// passed by pointer and the body template renders only after the closure
@@ -343,9 +344,9 @@ func (r *PRReconciler[Req, Resp, CB]) reconcilePath(ctx context.Context, res *gi
 			}
 			giveUpExplanation = outcome.giveUpExplanation
 			agentRan = true
+			retryNoChanges = outcome.retryNoChanges
 			msg := outcome.commitMessage
 
-			// Check if the passes left the worktree clean (no actual file changes).
 			status, err := wt.Status()
 			if err != nil {
 				return "", fmt.Errorf("get worktree status: %w", err)
@@ -370,6 +371,9 @@ func (r *PRReconciler[Req, Resp, CB]) reconcilePath(ctx context.Context, res *gi
 	})
 	if err != nil {
 		if errors.Is(err, changemanager.ErrNoChanges) {
+			if retryNoChanges {
+				return fmt.Errorf("unfinished fixer work has no publishable changes: %w", err)
+			}
 			log.Info("No changes after agent execution, nothing to commit")
 			if agentRan {
 				r.giveUp.Surface(ctx, session, giveUpExplanation)

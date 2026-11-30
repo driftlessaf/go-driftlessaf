@@ -62,7 +62,7 @@ type finalizer interface {
 // new fan-out groups and verification rounds once less than the margin remains,
 // so work already applied is committed rather than discarded when the deadline
 // (for example a Cloud Run request timeout) fires. A request that does not
-// implement it, or a context with no deadline, is unbounded as before.
+// implement it is unbounded. A recorded run budget supplies an agent deadline.
 type reconcileBudget interface {
 	ReconcileMargin() time.Duration
 }
