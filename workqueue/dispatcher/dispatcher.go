@@ -350,17 +350,30 @@ func handleAsync(ctx context.Context, wq workqueue.Interface, concurrency, batch
 				}
 			} else if err != nil {
 				// Real error (not a sentinel) - handle failure.
-				clog.WarnContextf(ctx, "Failed callback for key %q: %v", oip.Name(), err)
 				attempts := oip.GetAttempts()
 
-				refund := cfg.shutdown != nil && cfg.shutdown.Err() != nil && ctx.Err() == context.Canceled &&
+				shutdownObserved := cfg.shutdown != nil && cfg.shutdown.Err() != nil
+				refund := shutdownObserved && ctx.Err() == context.Canceled &&
 					(errors.Is(err, context.Canceled) || status.Code(err) == codes.Canceled)
+				clog.FromContext(ctx).With(
+					"key", oip.Name(),
+					"error", err,
+					"attempt", attempts,
+					"shutdown_observed", shutdownObserved,
+					"refund_attempt", refund,
+					"request_error", ctx.Err(),
+					"callback_code", status.Code(err).String(),
+				).Warnf("Failed callback for key %q: %v", oip.Name(), err)
 				if ctx.Err() != nil && workqueue.GetNonRetriableDetails(err) == nil &&
 					(refund || maxRetry <= 0 || attempts < maxRetry) {
 					// A caller's deadline also cancels its HTTP request. Only confirmed
 					// process shutdown can refund this attempt without hiding slow keys.
 					delay := interruptionDelay()
-					clog.InfoContextf(ctx, "Key %q interrupted by dispatcher shutdown (attempt %d), requeueing in %v", oip.Name(), attempts, delay)
+					clog.FromContext(ctx).With(
+						"key", oip.Name(),
+						"attempt", attempts,
+						"delay", delay.String(),
+					).Infof("Key %q interrupted (attempt %d), requeueing in %v", oip.Name(), attempts, delay)
 					if err := oip.RequeueWithOptions(cleanupCtx, workqueue.Options{Priority: oip.Priority(), BackoffDelay: delay, RefundAttempt: refund}); err != nil {
 						return fmt.Errorf("requeue(after interrupted callback) = %w", err)
 					}
