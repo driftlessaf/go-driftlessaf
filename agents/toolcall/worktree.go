@@ -298,7 +298,7 @@ func moveFileTool[Resp any](moveFile func(context.Context, string, string) error
 			tc := trace.StartToolCall(call.ID, call.Name, map[string]any{"source": path, "destination": destination})
 
 			if err := moveFile(ctx, path, destination); err != nil {
-				return completeError(ctx, tc, "Failed to move file", err, "source", path, "destination", destination)
+				return completeError(ctx, tc, "Failed to move file", err, "path", path, "destination", destination)
 			}
 
 			result := map[string]any{"source": path, "destination": destination}
@@ -337,7 +337,7 @@ func copyFileTool[Resp any](copyFile func(context.Context, string, string) error
 			tc := trace.StartToolCall(call.ID, call.Name, map[string]any{"source": path, "destination": destination})
 
 			if err := copyFile(ctx, path, destination); err != nil {
-				return completeError(ctx, tc, "Failed to copy file", err, "source", path, "destination", destination)
+				return completeError(ctx, tc, "Failed to copy file", err, "path", path, "destination", destination)
 			}
 
 			result := map[string]any{"source": path, "destination": destination}

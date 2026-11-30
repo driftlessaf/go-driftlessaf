@@ -6,12 +6,18 @@ SPDX-License-Identifier: Apache-2.0
 package anthropicauth_test
 
 import (
+	"bytes"
+	"crypto/rand"
+	"encoding/json"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"chainguard.dev/driftlessaf/agents/anthropicauth"
+	"github.com/chainguard-dev/clog"
+	"github.com/chainguard-dev/clog/gcp"
 	"github.com/google/go-cmp/cmp"
 )
 
@@ -576,4 +582,47 @@ func TestConfigFromEnvProfileWithAmbientActionsEnv(t *testing.T) {
 	if src := got.ResolveSource(); src != anthropicauth.SourceFile {
 		t.Errorf("ResolveSource() = %q, want %q (profile identity-token path selects the file source)", src, anthropicauth.SourceFile)
 	}
+}
+
+// TestNewClientMisconfiguredSourceLogThroughGCPHandler: the misconfiguration
+// line keeps the resolved source and its code location under clog's GCP
+// handler, whose ReplaceAttr renames any attribute keyed source, user
+// attributes included, to logging.googleapis.com/sourceLocation.
+func TestNewClientMisconfiguredSourceLogThroughGCPHandler(t *testing.T) {
+	var buf bytes.Buffer
+	ctx := clog.WithLogger(t.Context(), clog.New(gcp.NewHandlerForWriter(&buf, slog.LevelDebug)))
+	source := anthropicauth.IdentityTokenSource("unsupported-" + rand.Text())
+
+	anthropicauth.NewClient(ctx, "", "", anthropicauth.Config{
+		FederationRuleID: "fdrl_0123456789",
+		OrganizationID:   "12345678-1234-1234-1234-123456789012",
+		Source:           source,
+	})
+
+	entry := gcpLogEntry(t, &buf, "anthropic-direct identity source misconfigured; returning unusable client")
+	if got := entry["identity_source"]; got != string(source) {
+		t.Errorf("identity_source: got = %v, want = %q", got, source)
+	}
+	// A user attribute keyed source becomes a second sourceLocation key, a
+	// string, and the decoder keeps the last duplicate.
+	loc, _ := entry["logging.googleapis.com/sourceLocation"].(map[string]any)
+	if fn, _ := loc["function"].(string); fn == "" {
+		t.Errorf("sourceLocation: got = %v, want = the call site object", entry["logging.googleapis.com/sourceLocation"])
+	}
+}
+
+// gcpLogEntry returns the line in buf logged with msg.
+func gcpLogEntry(t *testing.T, buf *bytes.Buffer, msg string) map[string]any {
+	t.Helper()
+	for line := range bytes.Lines(buf.Bytes()) {
+		var entry map[string]any
+		if err := json.Unmarshal(line, &entry); err != nil {
+			t.Fatalf("log line %q: %v", line, err)
+		}
+		if entry["message"] == msg {
+			return entry
+		}
+	}
+	t.Fatalf("no line with message %q in %q", msg, buf.String())
+	return nil
 }

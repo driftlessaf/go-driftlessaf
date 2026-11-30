@@ -326,7 +326,7 @@ func federationClient(ctx context.Context, cfg Config) anthropic.Client {
 	// the wrong backend. Surface it loudly; the exchange would fail anyway.
 	// The zero client makes the misconfiguration unmistakable.
 	clog.ErrorContext(ctx, "anthropic-direct identity source misconfigured; returning unusable client",
-		"error", err, "source", cfg.ResolveSource())
+		"error", err, "identity_source", cfg.ResolveSource())
 	return anthropic.Client{}
 }
 

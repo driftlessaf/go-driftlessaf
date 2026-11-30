@@ -6,13 +6,20 @@ SPDX-License-Identifier: Apache-2.0
 package toolcall
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"log/slog"
 	"os"
 	"strings"
 	"testing"
 
 	"chainguard.dev/driftlessaf/agents/agenttrace"
 	"chainguard.dev/driftlessaf/agents/toolcall/callbacks"
+	"github.com/chainguard-dev/clog"
+	"github.com/chainguard-dev/clog/gcp"
 )
 
 // TestWorktreeToolsNegativeOffset is a regression test: the model controls the
@@ -176,4 +183,59 @@ func TestWorktreeToolsEditFileNote(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestWorktreeToolsFailedMoveCopyLogThroughGCPHandler: a failed move or copy
+// logs both paths and its code location under clog's GCP handler, whose
+// ReplaceAttr renames any attribute keyed source, user attributes included, to
+// logging.googleapis.com/sourceLocation. The error response carries the same
+// keys.
+func TestWorktreeToolsFailedMoveCopyLogThroughGCPHandler(t *testing.T) {
+	path, destination := rand.Text()+".go", rand.Text()+".go"
+	fail := func(context.Context, string, string) error { return errors.New("disk full") }
+	tools := worktreeToolDefs[string](callbacks.WorktreeCallbacks{MoveFile: fail, CopyFile: fail})
+
+	for _, tc := range []struct {
+		name string
+		msg  string
+	}{
+		{"move_file", "Failed to move file"},
+		{"copy_file", "Failed to copy file"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			ctx := clog.WithLogger(t.Context(), clog.New(gcp.NewHandlerForWriter(&buf, slog.LevelDebug)))
+			trace, _ := agenttrace.StartTrace[string](ctx, "test")
+			resp := tools[tc.name].Handler(ctx, ToolCall{ID: tc.name + "-1", Name: tc.name, Args: map[string]any{"path": path, "destination": destination}}, trace, nil)
+
+			entry := gcpLogEntry(t, &buf, tc.msg)
+			for where, got := range map[string]map[string]any{"log line": entry, "error response": resp} {
+				if got["path"] != path || got["destination"] != destination {
+					t.Errorf("%s path, destination: got = %v, %v, want = %q, %q", where, got["path"], got["destination"], path, destination)
+				}
+			}
+			// A user attribute keyed source becomes a second sourceLocation
+			// key, a string, and the decoder keeps the last duplicate.
+			loc, _ := entry["logging.googleapis.com/sourceLocation"].(map[string]any)
+			if fn, _ := loc["function"].(string); fn == "" {
+				t.Errorf("sourceLocation: got = %v, want = the call site object", entry["logging.googleapis.com/sourceLocation"])
+			}
+		})
+	}
+}
+
+// gcpLogEntry returns the line in buf logged with msg.
+func gcpLogEntry(t *testing.T, buf *bytes.Buffer, msg string) map[string]any {
+	t.Helper()
+	for line := range bytes.Lines(buf.Bytes()) {
+		var entry map[string]any
+		if err := json.Unmarshal(line, &entry); err != nil {
+			t.Fatalf("log line %q: %v", line, err)
+		}
+		if entry["message"] == msg {
+			return entry
+		}
+	}
+	t.Fatalf("no line with message %q in %q", msg, buf.String())
+	return nil
 }
