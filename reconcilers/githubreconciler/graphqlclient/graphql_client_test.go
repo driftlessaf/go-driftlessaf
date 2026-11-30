@@ -56,7 +56,7 @@ func TestQuery_RecordsHTTPStatusCode(t *testing.T) {
 	}))
 
 	var q struct{}
-	err := client.Query(context.Background(), "TestOp", &q, nil)
+	err := client.Query(t.Context(), "TestOp", &q, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -68,7 +68,7 @@ func TestQuery_RecordsHTTPStatusCode(t *testing.T) {
 		"response_code":  "200",
 	})
 	if got != 1 {
-		t.Errorf("expected counter=1 for {operation=TestOp, operation_type=query, status=success, response_code=200}, got %v", got)
+		t.Errorf("counter{operation=TestOp, operation_type=query, status=success, response_code=200}: got = %v, want = 1", got)
 	}
 }
 
@@ -80,9 +80,9 @@ func TestQuery_RecordsHTTPStatusCodeOnError(t *testing.T) {
 	}))
 
 	var q struct{}
-	err := client.Query(context.Background(), "RateLimitedOp", &q, nil)
+	err := client.Query(t.Context(), "RateLimitedOp", &q, nil)
 	if err == nil {
-		t.Fatal("expected error for 403 response")
+		t.Fatal("Query error for 403 response: got = nil, want = error")
 	}
 
 	got := counterValue(mGraphQLOperations, prometheus.Labels{
@@ -92,7 +92,7 @@ func TestQuery_RecordsHTTPStatusCodeOnError(t *testing.T) {
 		"response_code":  "403",
 	})
 	if got != 1 {
-		t.Errorf("expected counter=1 for {operation=RateLimitedOp, operation_type=query, status=error, response_code=403}, got %v", got)
+		t.Errorf("counter{operation=RateLimitedOp, operation_type=query, status=error, response_code=403}: got = %v, want = 1", got)
 	}
 }
 
@@ -112,7 +112,7 @@ func TestMutate_RecordsHTTPStatusCode(t *testing.T) {
 		} `graphql:"addStar(input: $input)"`
 	}
 	input := githubv4.AddStarInput{StarrableID: githubv4.ID("test")}
-	err := client.Mutate(context.Background(), "MutateOp", &m, input, nil)
+	err := client.Mutate(t.Context(), "MutateOp", &m, input, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -124,7 +124,7 @@ func TestMutate_RecordsHTTPStatusCode(t *testing.T) {
 		"response_code":  "200",
 	})
 	if got != 1 {
-		t.Errorf("expected counter=1 for {operation=MutateOp, operation_type=mutation, status=success, response_code=200}, got %v", got)
+		t.Errorf("counter{operation=MutateOp, operation_type=mutation, status=success, response_code=200}: got = %v, want = 1", got)
 	}
 }
 
@@ -162,8 +162,8 @@ func TestStatusCapturingTransport_IsolatesPerRequest(t *testing.T) {
 
 	var codeA, codeB int
 
-	ctxA := context.WithValue(context.Background(), statusCodeKey{}, &codeA)
-	ctxB := context.WithValue(context.Background(), statusCodeKey{}, &codeB)
+	ctxA := context.WithValue(t.Context(), statusCodeKey{}, &codeA)
+	ctxB := context.WithValue(t.Context(), statusCodeKey{}, &codeB)
 
 	// Request A completes.
 	reqA, _ := http.NewRequestWithContext(ctxA, "GET", srv.URL, nil)
@@ -185,10 +185,10 @@ func TestStatusCapturingTransport_IsolatesPerRequest(t *testing.T) {
 
 	// A's code must still be 200 even though B's request happened after.
 	if codeA != http.StatusOK {
-		t.Errorf("request A: got status %d, want %d (clobbered by subsequent request)", codeA, http.StatusOK)
+		t.Errorf("request A status: got = %d, want = %d (clobbered by subsequent request)", codeA, http.StatusOK)
 	}
 	if codeB != http.StatusTooManyRequests {
-		t.Errorf("request B: got status %d, want %d", codeB, http.StatusTooManyRequests)
+		t.Errorf("request B status: got = %d, want = %d", codeB, http.StatusTooManyRequests)
 	}
 }
 
@@ -209,9 +209,9 @@ func TestQuery_RecordsHTTPStatusCodeOnConnectionError(t *testing.T) {
 	client := newGraphQLClient(gh, url)
 
 	var q struct{}
-	err = client.Query(context.Background(), "ConnFailOp", &q, nil)
+	err = client.Query(t.Context(), "ConnFailOp", &q, nil)
 	if err == nil {
-		t.Fatal("expected error for connection failure")
+		t.Fatal("Query error for connection failure: got = nil, want = error")
 	}
 
 	// With no HTTP response, response_code should be "0"
@@ -222,6 +222,6 @@ func TestQuery_RecordsHTTPStatusCodeOnConnectionError(t *testing.T) {
 		"response_code":  "0",
 	})
 	if got != 1 {
-		t.Errorf("expected counter=1 for {operation=ConnFailOp, operation_type=query, status=error, response_code=0}, got %v", got)
+		t.Errorf("counter{operation=ConnFailOp, operation_type=query, status=error, response_code=0}: got = %v, want = 1", got)
 	}
 }
