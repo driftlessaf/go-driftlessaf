@@ -34,8 +34,7 @@ type goldenTarget struct {
 }
 
 // TestNestedPayloadSchemaGolden: every provider's submit tool for a nested
-// payload matches testdata/nested-schema.golden.json, which the builders
-// wrote before FlatPayload existed.
+// payload matches testdata/nested-schema.golden.json.
 func TestNestedPayloadSchemaGolden(t *testing.T) {
 	defs := map[string]any{}
 	for _, omit := range []bool{false, true} {
