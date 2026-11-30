@@ -351,11 +351,7 @@ func combineCommitMessages[Resp interface{ GetCommitMessage() string }](groups [
 		if i >= len(results) {
 			break
 		}
-		key := g.Key
-		if key == "" {
-			key = "findings"
-		}
-		fmt.Fprintf(&b, "- %s: %s\n", key, commitHeadline(results[i].GetCommitMessage()))
+		fmt.Fprintf(&b, "- %s: %s\n", groupLabel(g), commitHeadline(results[i].GetCommitMessage()))
 	}
 	return b.String()
 }
