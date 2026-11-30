@@ -104,6 +104,19 @@ func WithMaxFetches(n int) Option {
 	}
 }
 
+// WithMaxIdle bounds how many returned clones the pool keeps for reuse. A
+// clone returned while the pool already holds n idle clones is discarded
+// instead. Without the bound, the pool keeps every clone it ever created, so
+// its size settles at the peak number of clones held at once. On a
+// memory-backed /tmp (Cloud Run's default) that peak counts against the
+// container's memory limit for the life of the instance. Zero or negative
+// (the default) disables the bound.
+func WithMaxIdle(n int) Option {
+	return func(m *Manager) {
+		m.maxIdle = n
+	}
+}
+
 // WithCommitScopeGuard makes committed changes go through the commit-scope guard:
 // the commit set is the paths the edit-tool callbacks recorded plus modifications
 // to files already tracked at the base revision, minus the denylist, rather than
@@ -129,6 +142,7 @@ type Manager struct {
 	identity    string
 	signer      git.Signer
 	maxFetches  int
+	maxIdle     int
 	backend     gitBackend
 	// commitGuard, when set, makes commitChanges stage the commit-scope guard's
 	// selected paths instead of every worktree change. Nil keeps the historical
@@ -516,11 +530,17 @@ func nestedRepository(ctx context.Context, root *os.Root) (string, error) {
 }
 
 // releaseClone returns a clone to the back of the pool. Combined with
-// acquireClone taking from the front, this prevents churning.
-func (m *Manager) releaseClone(cl *clone) {
+// acquireClone taking from the front, this prevents churning. It reports
+// false, leaving the clone to the caller, when the pool already holds the
+// idle bound.
+func (m *Manager) releaseClone(cl *clone) bool {
 	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.maxIdle > 0 && len(m.available) >= m.maxIdle {
+		return false
+	}
 	m.available = append(m.available, cl)
-	m.mu.Unlock()
+	return true
 }
 
 func (m *Manager) discardClone(cl *clone) {
@@ -1076,7 +1096,8 @@ func (l *Lease) BaseCommit() plumbing.Hash {
 
 // Return resets the working tree and places the clone back into the manager's
 // pool. Clones that have served the manager's fetch bound are discarded
-// instead, so a replacement is cloned fresh on a later lease. A clone the reset
+// instead, so a replacement is cloned fresh on a later lease, as are clones
+// returned while the pool already holds its idle bound. A clone the reset
 // cannot bring back to a clean tree is discarded as well, and Return reports
 // why: one such case is a git repository nested in the tree, which the go-git
 // backend's clean keeps even in untracked directories. Once Return succeeds,
@@ -1105,7 +1126,10 @@ func (l *Lease) Return(ctx context.Context) error {
 		return err
 	}
 
-	l.manager.releaseClone(l.clone)
+	if !l.manager.releaseClone(l.clone) {
+		clog.InfoContextf(ctx, "Discarding clone %s: pool holds %d idle clones", filepath.Base(l.clone.path), l.manager.maxIdle)
+		l.manager.discardClone(l.clone)
+	}
 	l.clone = nil
 	l.manager = nil
 	l.sha = ""

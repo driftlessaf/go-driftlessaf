@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1668,6 +1669,80 @@ func testFIFOPoolBehavior(t *testing.T, opts ...Option) {
 	_ = reacquired1.Return(ctx)
 	_ = reacquired2.Return(ctx)
 	_ = reacquired3.Return(ctx)
+}
+
+func TestMaxIdleDiscardsReturnedClone(t *testing.T) {
+	forEachBackend(t, testMaxIdleDiscardsReturnedClone)
+}
+
+func testMaxIdleDiscardsReturnedClone(t *testing.T, opts ...Option) {
+	ctx := t.Context()
+
+	mgr, err := New(ctx, staticTokenSource(""), "clonemanager-test", nil, append(opts, WithMaxIdle(2))...)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	repoDir, _ := initTestRepo(t)
+
+	res := &githubreconciler.Resource{
+		Owner: "tests",
+		Repo:  repoDir,
+		Ref:   "master",
+		Path:  filepath.ToSlash(filepath.Join("packages", "foo.yaml")),
+		Type:  githubreconciler.ResourceTypePath,
+	}
+
+	repoURL = func(*githubreconciler.Resource) string { return repoDir }
+	t.Cleanup(func() { repoURL = defaultRemoteURL })
+
+	// Hold three clones at once, one more than the idle bound.
+	leases := make([]*Lease, 0, 3)
+	dirs := make([]string, 0, 3)
+	for i := range 3 {
+		lease, err := mgr.Lease(ctx, res)
+		if err != nil {
+			t.Fatalf("Lease %d: %v", i, err)
+		}
+		leases = append(leases, lease)
+		dirs = append(dirs, lease.WorkingTree())
+	}
+	for i, lease := range leases {
+		if err := lease.Return(ctx); err != nil {
+			t.Fatalf("Return %d: %v", i, err)
+		}
+	}
+
+	// The first two returns fill the pool; the third finds it full and is
+	// deleted from disk.
+	for i, dir := range dirs[:2] {
+		if _, err := os.Stat(dir); err != nil {
+			t.Errorf("clone %d: got err = %v, want it kept in the pool", i, err)
+		}
+	}
+	if _, err := os.Stat(dirs[2]); !os.IsNotExist(err) {
+		t.Errorf("clone 2: got err = %v, want it discarded", err)
+	}
+
+	// The pool hands back the two kept clones, then clones afresh.
+	for i, want := range dirs[:2] {
+		lease, err := mgr.Lease(ctx, res)
+		if err != nil {
+			t.Fatalf("Reacquire %d: %v", i, err)
+		}
+		t.Cleanup(func() { _ = lease.Return(ctx) })
+		if got := lease.WorkingTree(); got != want {
+			t.Errorf("Reacquire %d working tree: got %s, want %s", i, got, want)
+		}
+	}
+	lease, err := mgr.Lease(ctx, res)
+	if err != nil {
+		t.Fatalf("Reacquire 2: %v", err)
+	}
+	t.Cleanup(func() { _ = lease.Return(ctx) })
+	if got := lease.WorkingTree(); slices.Contains(dirs, got) {
+		t.Errorf("Reacquire 2 working tree: got %s, want a fresh clone", got)
+	}
 }
 
 // TestLeaseRefDeepHistory drives LeaseRef with WithCommitDepth over a
