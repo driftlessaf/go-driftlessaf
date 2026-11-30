@@ -63,7 +63,7 @@ func (r *PRReconciler[Req, Resp, CB]) runAgentPasses(ctx context.Context, wt *go
 	var deferred []FanOutGroup
 	var remainingNote string
 	var retryNoChanges bool
-	_, _, budgeted := runbudget.Started(ctx)
+	budget, _, budgeted := runbudget.Started(ctx)
 	entries := make([]passEntry, 0, len(groups))
 	explanations := make([]string, 0, len(groups))
 
@@ -173,10 +173,11 @@ func (r *PRReconciler[Req, Resp, CB]) runAgentPasses(ctx context.Context, wt *go
 		publicationCtx, cancelPublication := runbudget.PublicationContext(ctx)
 		defer cancelPublication()
 		if budgeted {
-			// Finalization must leave time for commit, push and the PR update.
+			// Commit work includes synchronous signing, so optional finalization
+			// must leave a substantial part of the reserve for publication.
 			deadline, _ := publicationCtx.Deadline()
 			var cancelFinalize context.CancelFunc
-			publicationCtx, cancelFinalize = context.WithDeadline(publicationCtx, deadline.Add(-time.Minute))
+			publicationCtx, cancelFinalize = context.WithDeadline(publicationCtx, deadline.Add(-max(time.Minute, budget.Reserve/2)))
 			defer cancelFinalize()
 		}
 		if note := fin.Finalize(publicationCtx, wt); note != "" {

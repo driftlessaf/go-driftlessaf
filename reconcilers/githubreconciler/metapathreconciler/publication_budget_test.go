@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"text/template"
 	"time"
 
@@ -22,6 +23,8 @@ import (
 	"chainguard.dev/driftlessaf/reconcilers/githubreconciler/changemanager"
 	"chainguard.dev/driftlessaf/reconcilers/githubreconciler/clonemanager"
 	"chainguard.dev/driftlessaf/reconcilers/githubreconciler/commitscope"
+	"chainguard.dev/driftlessaf/reconcilers/githubreconciler/gitsign"
+	"chainguard.dev/driftlessaf/reconcilers/githubreconciler/gitsign/gitsigntest"
 	"chainguard.dev/driftlessaf/reconcilers/githubreconciler/runbudget"
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/google/go-github/v88/github"
@@ -52,11 +55,11 @@ func (a *filteredBudgetAgent) Execute(ctx context.Context, _ *filteredBudgetRequ
 	return &fanResult{msg: "fix: preserve completed work", expl: a.explanation}, nil
 }
 
-func newBudgetPathReconciler(t *testing.T, agent *filteredBudgetAgent) *PRReconciler[*filteredBudgetRequest, *fanResult, callbacks.WorktreeCallbacks] {
+func newBudgetPathReconciler(t *testing.T, agent *filteredBudgetAgent, signer gogit.Signer) *PRReconciler[*filteredBudgetRequest, *fanResult, callbacks.WorktreeCallbacks] {
 	t.Helper()
 	cloneMeta := clonemanager.NewMeta(t.Context(), func(context.Context, string, string) (oauth2.TokenSource, error) {
 		return clonemanager.StaticTokenSource(""), nil
-	}, "test-identity", nil, clonemanager.WithCommitScopeGuard(commitscope.DefaultDenylist()))
+	}, "test-identity", signer, clonemanager.WithCommitScopeGuard(commitscope.DefaultDenylist()))
 	tmpl := template.Must(template.New("t").Parse("t"))
 	cm, err := changemanager.New[PRData[*filteredBudgetRequest]]("test-identity", tmpl, template.Must(template.New("body").Parse("{{.ReasoningSummary}}")))
 	if err != nil {
@@ -106,7 +109,7 @@ func TestReconcilePathWithoutPublishableChangesBudgetPolicy(t *testing.T) {
 			initDefaultBranchRepo(t)
 			gh := newEmptyRepoGitHubClient(t)
 			agent := &filteredBudgetAgent{noop: tc.noop}
-			r := newBudgetPathReconciler(t, agent)
+			r := newBudgetPathReconciler(t, agent, nil)
 			ctx := runbudget.Start(t.Context(), runbudget.Budget{Total: 55 * time.Minute, Reserve: 8 * time.Minute}, time.Now().Add(-38*time.Minute))
 			if tc.unbudgeted {
 				var cancel context.CancelFunc
@@ -139,7 +142,39 @@ func TestReconcilePathWithoutPublishableChangesBudgetPolicy(t *testing.T) {
 	}
 }
 
+type delayedBudgetSigner struct {
+	gogit.Signer
+	delay time.Duration
+	calls int
+}
+
+func (s *delayedBudgetSigner) Sign(r io.Reader) ([]byte, error) {
+	s.calls++
+	time.Sleep(s.delay)
+	return s.Signer.Sign(r)
+}
+
 func TestReconcilePathBudgetPublishesCompletedPasses(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		waitFinalize bool
+		commitDelay  time.Duration
+		reserve      time.Duration
+	}{
+		{name: "immediate publication"},
+		{name: "slow finalization and commit", waitFinalize: true, commitDelay: 2 * time.Minute},
+		{name: "short reserve retains one minute", waitFinalize: true, commitDelay: 45 * time.Second, reserve: 90 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				assertBudgetPublication(t, tc.waitFinalize, tc.commitDelay, cmp.Or(tc.reserve, 8*time.Minute))
+			})
+		})
+	}
+}
+
+func assertBudgetPublication(t *testing.T, waitFinalize bool, commitDelay, reserve time.Duration) {
+	t.Helper()
 	initDefaultBranchRepo(t)
 	var created *github.NewPullRequest
 	mux := http.NewServeMux()
@@ -171,10 +206,23 @@ func TestReconcilePathBudgetPublishesCompletedPasses(t *testing.T) {
 		t.Fatal(err)
 	}
 	agent := &filteredBudgetAgent{filename: "finished.txt", content: "finished\n"}
-	r := newBudgetPathReconciler(t, agent)
-	ctx := runbudget.Start(t.Context(), runbudget.Budget{Total: 55 * time.Minute, Reserve: 8 * time.Minute}, time.Now().Add(-38*time.Minute))
+	signer := &delayedBudgetSigner{Signer: gitsigntest.New(t, "test-identity@chainguard.dev", gitsign.GoogleIssuer), delay: commitDelay}
+	r := newBudgetPathReconciler(t, agent, signer)
+	build := r.buildRequest
+	r.buildRequest = func(ctx context.Context, session *changemanager.Session[PRData[*filteredBudgetRequest]], wt *gogit.Worktree, findings []callbacks.Finding) (*filteredBudgetRequest, error) {
+		req, err := build(ctx, session, wt, findings)
+		if err != nil {
+			return nil, err
+		}
+		req.waitFinalize = waitFinalize
+		return req, nil
+	}
+	ctx := runbudget.Start(t.Context(), runbudget.Budget{Total: 55 * time.Minute, Reserve: reserve}, time.Now().Add(-45*time.Minute))
 	if err := r.reconcilePath(ctx, pathResource("mod/go.mod"), gh); err != nil {
 		t.Fatalf("publish completed pass: %v", err)
+	}
+	if signer.calls != 1 {
+		t.Errorf("commit signatures: got = %d, want = 1", signer.calls)
 	}
 	if created == nil {
 		t.Fatal("completed work was not published")
@@ -194,7 +242,7 @@ func TestReconcilePathLateNoOpDoesNotRetry(t *testing.T) {
 	initDefaultBranchRepo(t)
 	gh := newEmptyRepoGitHubClient(t)
 	agent := &filteredBudgetAgent{noop: true, explanation: "No change needed."}
-	r := newBudgetPathReconciler(t, agent)
+	r := newBudgetPathReconciler(t, agent, nil)
 	build := r.buildRequest
 	r.buildRequest = func(ctx context.Context, session *changemanager.Session[PRData[*filteredBudgetRequest]], wt *gogit.Worktree, findings []callbacks.Finding) (*filteredBudgetRequest, error) {
 		req, err := build(ctx, session, wt, findings)

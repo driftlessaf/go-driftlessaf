@@ -133,8 +133,8 @@ func TestRunAgentPassesBudgetRevertsVerification(t *testing.T) {
 				if strings.Contains(outcome.remainingNote, "skill/first") || !strings.Contains(outcome.remainingNote, "verification re-run was interrupted") {
 					t.Errorf("completed family or verification status misreported: %q", outcome.remainingNote)
 				}
-				if req.finalizeErr != nil || !req.finalizeDeadline.Equal(start.Add(54*time.Minute)) {
-					t.Errorf("publication context: error=%v deadline=%v, want live context until%v", req.finalizeErr, req.finalizeDeadline, start.Add(54*time.Minute))
+				if req.finalizeErr != nil || !req.finalizeDeadline.Equal(start.Add(51*time.Minute)) {
+					t.Errorf("publication context: error=%v deadline=%v, want live context until%v", req.finalizeErr, req.finalizeDeadline, start.Add(51*time.Minute))
 				}
 			})
 		})
@@ -260,7 +260,7 @@ func TestRunAgentPassesFinalizeLeavesPublicationTime(t *testing.T) {
 		publicationCtx, cancel := runbudget.PublicationContext(ctx)
 		defer cancel()
 		deadline, _ := publicationCtx.Deadline()
-		if publicationCtx.Err() != nil || time.Until(deadline) < time.Minute {
+		if publicationCtx.Err() != nil || time.Until(deadline) < 4*time.Minute {
 			t.Errorf("slow finalizer consumed publication time: error=%v remaining=%v", publicationCtx.Err(), time.Until(deadline))
 		}
 	})
