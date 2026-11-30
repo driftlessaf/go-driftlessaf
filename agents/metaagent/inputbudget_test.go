@@ -150,62 +150,75 @@ func TestEnforceInputBudgetBackends(t *testing.T) {
 // every protocol still accepts a config with the budget off, and a negative
 // window is refused before any protocol is considered.
 func TestRoutedInputBudgetProtocolGate(t *testing.T) {
+	const enforceErr = "EnforceInputBudget is supported only on the Anthropic Messages protocol"
+	const noReductionErr = "InputBudgetNoReduction is supported only on the Anthropic Messages protocol"
+
 	for _, tc := range []struct {
+		name        string
 		protocol    modelrouter.Protocol
 		enforce     bool
 		noReduction bool
 		wantErr     string
 	}{
-		{protocol: modelrouter.ProtocolAnthropicMessages, enforce: true},
-		{protocol: modelrouter.ProtocolGoogleGenAI, enforce: true, wantErr: "EnforceInputBudget is supported only on the Anthropic Messages protocol"},
-		{protocol: modelrouter.ProtocolOpenAIChatCompletions, enforce: true, wantErr: "EnforceInputBudget is supported only on the Anthropic Messages protocol"},
-		{protocol: modelrouter.ProtocolOpenAIResponses, enforce: true, wantErr: "EnforceInputBudget is supported only on the Anthropic Messages protocol"},
-		{protocol: modelrouter.ProtocolSystemOne, enforce: true, wantErr: "EnforceInputBudget is supported only on the Anthropic Messages protocol"},
-		{protocol: modelrouter.ProtocolAnthropicMessages, enforce: true, noReduction: true},
-		{protocol: modelrouter.ProtocolGoogleGenAI, noReduction: true, wantErr: "InputBudgetNoReduction is supported only on the Anthropic Messages protocol"},
-		{protocol: modelrouter.ProtocolOpenAIChatCompletions, noReduction: true, wantErr: "InputBudgetNoReduction is supported only on the Anthropic Messages protocol"},
-		{protocol: modelrouter.ProtocolOpenAIResponses, noReduction: true, wantErr: "InputBudgetNoReduction is supported only on the Anthropic Messages protocol"},
-		{protocol: modelrouter.ProtocolSystemOne, noReduction: true, wantErr: "InputBudgetNoReduction is supported only on the Anthropic Messages protocol"},
-		{protocol: modelrouter.ProtocolAnthropicMessages},
-		{protocol: modelrouter.ProtocolGoogleGenAI},
-		{protocol: modelrouter.ProtocolOpenAIChatCompletions},
-		{protocol: modelrouter.ProtocolOpenAIResponses},
-		{protocol: modelrouter.ProtocolSystemOne},
+		{name: "anthropic enforce", protocol: modelrouter.ProtocolAnthropicMessages, enforce: true},
+		{name: "genai enforce rejects", protocol: modelrouter.ProtocolGoogleGenAI, enforce: true, wantErr: enforceErr},
+		{name: "openai chat completions enforce rejects", protocol: modelrouter.ProtocolOpenAIChatCompletions, enforce: true, wantErr: enforceErr},
+		{name: "openai responses enforce rejects", protocol: modelrouter.ProtocolOpenAIResponses, enforce: true, wantErr: enforceErr},
+		{name: "system one enforce rejects", protocol: modelrouter.ProtocolSystemOne, enforce: true, wantErr: enforceErr},
+		{name: "anthropic enforce with no reduction", protocol: modelrouter.ProtocolAnthropicMessages, enforce: true, noReduction: true},
+		{name: "genai no reduction rejects", protocol: modelrouter.ProtocolGoogleGenAI, noReduction: true, wantErr: noReductionErr},
+		{name: "openai chat completions no reduction rejects", protocol: modelrouter.ProtocolOpenAIChatCompletions, noReduction: true, wantErr: noReductionErr},
+		{name: "openai responses no reduction rejects", protocol: modelrouter.ProtocolOpenAIResponses, noReduction: true, wantErr: noReductionErr},
+		{name: "system one no reduction rejects", protocol: modelrouter.ProtocolSystemOne, noReduction: true, wantErr: noReductionErr},
+		{name: "anthropic budget off", protocol: modelrouter.ProtocolAnthropicMessages},
+		{name: "genai budget off", protocol: modelrouter.ProtocolGoogleGenAI},
+		{name: "openai chat completions budget off", protocol: modelrouter.ProtocolOpenAIChatCompletions},
+		{name: "openai responses budget off", protocol: modelrouter.ProtocolOpenAIResponses},
+		{name: "system one budget off", protocol: modelrouter.ProtocolSystemOne},
 	} {
-		cfg := finalizeConfig(t, 0)
-		cfg.EnforceInputBudget = tc.enforce
-		cfg.InputBudgetNoReduction = tc.noReduction
-		err := validateRoutedConfigForProtocol(tc.protocol, "", cfg)
-		if tc.wantErr == "" {
-			if err != nil {
-				t.Errorf("validateRoutedConfigForProtocol(%s, enforce=%v, noReduction=%v): got err = %v, want nil", tc.protocol, tc.enforce, tc.noReduction, err)
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := finalizeConfig(t, 0)
+			cfg.EnforceInputBudget = tc.enforce
+			cfg.InputBudgetNoReduction = tc.noReduction
+			err := validateRoutedConfigForProtocol(tc.protocol, "", cfg)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Errorf("validateRoutedConfigForProtocol(%s, enforce=%v, noReduction=%v): got err = %v, want nil", tc.protocol, tc.enforce, tc.noReduction, err)
+				}
+				return
 			}
-			continue
-		}
-		if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-			t.Errorf("validateRoutedConfigForProtocol(%s, enforce=%v, noReduction=%v): got err = %v, want containing %q", tc.protocol, tc.enforce, tc.noReduction, err, tc.wantErr)
-		}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("validateRoutedConfigForProtocol(%s, enforce=%v, noReduction=%v): got err = %v, want containing %q", tc.protocol, tc.enforce, tc.noReduction, err, tc.wantErr)
+			}
+		})
 	}
+}
 
+// TestRoutedInputBudgetNegativeWindow pins that a negative window is refused
+// whether or not the budget is enforced.
+func TestRoutedInputBudgetNegativeWindow(t *testing.T) {
 	for _, tc := range []struct {
+		name    string
 		window  int64
 		enforce bool
 		wantErr bool
 	}{
-		{window: -1, enforce: true, wantErr: true},
-		{window: -1, wantErr: true},
-		{window: 0, enforce: true},
-		{window: 200_000, enforce: true},
+		{name: "negative window with enforce", window: -1, enforce: true, wantErr: true},
+		{name: "negative window without enforce", window: -1, wantErr: true},
+		{name: "zero window with enforce", window: 0, enforce: true},
+		{name: "explicit window with enforce", window: 200_000, enforce: true},
 	} {
-		cfg := finalizeConfig(t, 0)
-		cfg.EnforceInputBudget = tc.enforce
-		cfg.InputContextWindow = tc.window
-		err := validateRoutedConfig(cfg)
-		if gotErr := err != nil; gotErr != tc.wantErr {
-			t.Errorf("validateRoutedConfig(window=%d, enforce=%v): got err = %v, want error = %v", tc.window, tc.enforce, err, tc.wantErr)
-		}
-		if tc.wantErr && !strings.Contains(err.Error(), "input context window must not be negative") {
-			t.Errorf("validateRoutedConfig(window=%d): got err = %v, want the negative-window error", tc.window, err)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := finalizeConfig(t, 0)
+			cfg.EnforceInputBudget = tc.enforce
+			cfg.InputContextWindow = tc.window
+			err := validateRoutedConfig(cfg)
+			if gotErr := err != nil; gotErr != tc.wantErr {
+				t.Errorf("validateRoutedConfig(window=%d, enforce=%v): got err = %v, want error = %v", tc.window, tc.enforce, err, tc.wantErr)
+			}
+			if tc.wantErr && err != nil && !strings.Contains(err.Error(), "input context window must not be negative") {
+				t.Errorf("validateRoutedConfig(window=%d): got err = %v, want the negative-window error", tc.window, err)
+			}
+		})
 	}
 }
