@@ -162,9 +162,9 @@ func (m *mockQueue) getQueued() []queuedItem {
 
 func TestHandleAsync_EnumerateError(t *testing.T) {
 	q := &mockQueue{err: errors.New("fail")}
-	future := HandleAsync(context.Background(), q, 1, 0, func(context.Context, string, workqueue.Options) error { return nil }, 0)
+	future := HandleAsync(t.Context(), q, 1, 0, func(context.Context, string, workqueue.Options) error { return nil }, 0)
 	if err := future(); err == nil || err.Error() != "enumerate() = fail" {
-		t.Errorf("expected enumerate error, got %v", err)
+		t.Errorf("error: got = %v, want = %q", err, "enumerate() = fail")
 	}
 }
 
@@ -177,7 +177,7 @@ func TestHandleAsync_UsesCapacityAwareEnumeration(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if q.capacity != 7 {
-		t.Errorf("capacity passed to enumeration = %d, want 7", q.capacity)
+		t.Errorf("capacity passed to enumeration: got = %d, want = 7", q.capacity)
 	}
 }
 
@@ -185,7 +185,7 @@ func TestHandleAsync_OrphanedWorkIsRequeued(t *testing.T) {
 	orphan := &mockKey{name: "orphan", orphaned: true}
 	q := &mockQueue{wip: []workqueue.ObservedInProgressKey{&mockInProgressKey{mockKey: orphan}}}
 	called := false
-	future := HandleAsync(context.Background(), q, 1, 0, func(context.Context, string, workqueue.Options) error {
+	future := HandleAsync(t.Context(), q, 1, 0, func(context.Context, string, workqueue.Options) error {
 		called = true
 		return nil
 	}, 0)
@@ -193,10 +193,10 @@ func TestHandleAsync_OrphanedWorkIsRequeued(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if orphan.requeue != 1 {
-		t.Errorf("expected orphaned key to be requeued")
+		t.Errorf("orphan requeue: got = %d, want = 1", orphan.requeue)
 	}
 	if called {
-		t.Errorf("callback should not be called for orphaned key")
+		t.Errorf("callback called: got = true, want = false for orphaned key")
 	}
 }
 
@@ -230,10 +230,10 @@ func TestHandleAsync_OrphanOverMaxRetryIsDeadLettered(t *testing.T) {
 				t.Fatalf("unexpected error: %v", err)
 			}
 			if orphan.dead != tc.wantDead || orphan.requeue != tc.wantRequeue {
-				t.Errorf("dead = %d, requeue = %d; want dead = %d, requeue = %d", orphan.dead, orphan.requeue, tc.wantDead, tc.wantRequeue)
+				t.Errorf("dead, requeue: got = %d, %d, want = %d, %d", orphan.dead, orphan.requeue, tc.wantDead, tc.wantRequeue)
 			}
 			if called {
-				t.Errorf("callback should not be called for orphaned key")
+				t.Errorf("callback called: got = true, want = false for orphaned key")
 			}
 		})
 	}
@@ -261,10 +261,10 @@ func TestHandleAsync_OrphanDeadletterSkippedIsNotReported(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if orphan.dead != 1 || orphan.requeue != 0 {
-		t.Errorf("dead = %d, requeue = %d; want dead = 1, requeue = 0", orphan.dead, orphan.requeue)
+		t.Errorf("dead, requeue: got = %d, %d, want = 1, 0", orphan.dead, orphan.requeue)
 	}
 	if got := cap.result(); got != nil {
-		t.Errorf("error emitter called with action %v, want no call for a skipped dead-letter", got.Action)
+		t.Errorf("error emitter: got = call with action %v, want = no call for a skipped dead-letter", got.Action)
 	}
 }
 
@@ -275,7 +275,7 @@ func TestHandleAsync_NoOpenSlots(t *testing.T) {
 		next: []workqueue.QueuedKey{&mockKey{name: "next"}},
 	}
 	called := false
-	future := HandleAsync(context.Background(), q, 1, 0, func(context.Context, string, workqueue.Options) error {
+	future := HandleAsync(t.Context(), q, 1, 0, func(context.Context, string, workqueue.Options) error {
 		called = true
 		return nil
 	}, 0)
@@ -283,7 +283,7 @@ func TestHandleAsync_NoOpenSlots(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if called {
-		t.Errorf("callback should not be called when no open slots")
+		t.Errorf("callback called: got = true, want = false when no open slots")
 	}
 }
 
@@ -291,10 +291,10 @@ func TestHandleAsync_LaunchesNewWork(t *testing.T) {
 	next := &mockKey{name: "next"}
 	q := &mockQueue{next: []workqueue.QueuedKey{next}}
 	var called bool
-	future := HandleAsync(context.Background(), q, 1, 0, func(_ context.Context, key string, _ workqueue.Options) error {
+	future := HandleAsync(t.Context(), q, 1, 0, func(_ context.Context, key string, _ workqueue.Options) error {
 		called = true
 		if key != "next" {
-			t.Errorf("expected key 'next', got %q", key)
+			t.Errorf("key: got = %q, want = %q", key, "next")
 		}
 		return nil
 	}, 0)
@@ -302,24 +302,24 @@ func TestHandleAsync_LaunchesNewWork(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if !called {
-		t.Errorf("callback was not called")
+		t.Errorf("callback called: got = false, want = true")
 	}
 	if next.complete != 1 {
-		t.Errorf("expected Complete to be called")
+		t.Errorf("Complete calls: got = %d, want = 1", next.complete)
 	}
 }
 
 func TestHandleAsync_CallbackFails_Requeue(t *testing.T) {
 	next := &mockKey{name: "fail"}
 	q := &mockQueue{next: []workqueue.QueuedKey{next}}
-	future := HandleAsync(context.Background(), q, 1, 0, func(context.Context, string, workqueue.Options) error {
+	future := HandleAsync(t.Context(), q, 1, 0, func(context.Context, string, workqueue.Options) error {
 		return errors.New("fail")
 	}, 0)
 	if err := future(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if next.requeue != 1 {
-		t.Errorf("expected Requeue to be called")
+		t.Errorf("Requeue calls: got = %d, want = 1", next.requeue)
 	}
 }
 
@@ -329,7 +329,7 @@ func TestHandleAsync_CallbackFails_Requeue(t *testing.T) {
 func TestHandleAsync_DefaultBackoff(t *testing.T) {
 	next := &mockKey{name: "fail", attempts: 1}
 	q := &mockQueue{next: []workqueue.QueuedKey{next}}
-	future := HandleAsync(context.Background(), q, 1, 0, func(context.Context, string, workqueue.Options) error {
+	future := HandleAsync(t.Context(), q, 1, 0, func(context.Context, string, workqueue.Options) error {
 		return errors.New("fail")
 	}, 0)
 	if err := future(); err != nil {
@@ -377,7 +377,7 @@ func TestHandleAsync_WithBackoff(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			next := &mockKey{name: "fail", attempts: 2}
 			q := &mockQueue{next: []workqueue.QueuedKey{next}}
-			future := HandleAsync(context.Background(), q, 1, 0, func(context.Context, string, workqueue.Options) error {
+			future := HandleAsync(t.Context(), q, 1, 0, func(context.Context, string, workqueue.Options) error {
 				return errors.New("fail")
 			}, 0, WithBackoff(tt.backoff))
 			if err := future(); err != nil {
@@ -409,14 +409,14 @@ func TestHandleAsync_CallbackFails_DeadletterOnMaxRetry(t *testing.T) {
 	next := &mockKey{name: "fail", attempts: 3}
 	q := &mockQueue{next: []workqueue.QueuedKey{next}}
 	maxRetry := 3
-	future := HandleAsync(context.Background(), q, 1, 0, func(context.Context, string, workqueue.Options) error {
+	future := HandleAsync(t.Context(), q, 1, 0, func(context.Context, string, workqueue.Options) error {
 		return errors.New("fail")
 	}, maxRetry)
 	if err := future(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if next.dead != 1 {
-		t.Errorf("expected Deadletter to be called")
+		t.Errorf("Deadletter calls: got = %d, want = 1", next.dead)
 	}
 }
 
@@ -424,14 +424,14 @@ func TestHandleAsync_CallbackFails_NonRetriable(t *testing.T) {
 	next := &mockKey{name: "fail"}
 	q := &mockQueue{next: []workqueue.QueuedKey{next}}
 	nonRetriable := workqueue.NonRetriableError(errors.New("non-retriable"), "no retry")
-	future := HandleAsync(context.Background(), q, 1, 0, func(context.Context, string, workqueue.Options) error {
+	future := HandleAsync(t.Context(), q, 1, 0, func(context.Context, string, workqueue.Options) error {
 		return nonRetriable
 	}, 0)
 	if err := future(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if next.complete != 1 {
-		t.Errorf("expected Complete to be called for non-retriable error")
+		t.Errorf("Complete calls: got = %d, want = 1 for non-retriable error", next.complete)
 	}
 }
 
@@ -439,20 +439,20 @@ func TestHandleAsync_CallbackFails_ImmediateDeadLetter(t *testing.T) {
 	next := &mockKey{name: "fail"}
 	q := &mockQueue{next: []workqueue.QueuedKey{next}}
 	dl := workqueue.DeadLetterError(errors.New("permanent refusal"), "permanent")
-	future := HandleAsync(context.Background(), q, 1, 0, func(context.Context, string, workqueue.Options) error {
+	future := HandleAsync(t.Context(), q, 1, 0, func(context.Context, string, workqueue.Options) error {
 		return dl
 	}, 0)
 	if err := future(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if next.dead != 1 {
-		t.Errorf("expected Deadletter to be called for a dead-letter error")
+		t.Errorf("Deadletter calls: got = %d, want = 1 for a dead-letter error", next.dead)
 	}
 	if next.complete != 0 {
-		t.Errorf("expected Complete NOT to be called: a dead-letter error must never be silently dropped")
+		t.Errorf("Complete calls: got = %d, want = 0: a dead-letter error must never be silently dropped", next.complete)
 	}
 	if next.requeue != 0 {
-		t.Errorf("expected Requeue NOT to be called for a dead-letter error")
+		t.Errorf("Requeue calls: got = %d, want = 0 for a dead-letter error", next.requeue)
 	}
 }
 
@@ -475,10 +475,10 @@ func TestHandleAsync_OwnedDeadletterSkippedOnMaxRetryIsNotReported(t *testing.T)
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if next.dead != 1 || next.requeue != 0 {
-		t.Errorf("dead = %d, requeue = %d; want dead = 1, requeue = 0", next.dead, next.requeue)
+		t.Errorf("dead, requeue: got = %d, %d, want = 1, 0", next.dead, next.requeue)
 	}
 	if got := cap.result(); got != nil {
-		t.Errorf("error emitter called with action %v, want no call for a skipped dead-letter", got.Action)
+		t.Errorf("error emitter: got = call with action %v, want = no call for a skipped dead-letter", got.Action)
 	}
 }
 
@@ -499,10 +499,10 @@ func TestHandleAsync_OwnedDeadletterSkippedOnDeadLetterErrorIsNotReported(t *tes
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if next.dead != 1 || next.requeue != 0 {
-		t.Errorf("dead = %d, requeue = %d; want dead = 1, requeue = 0", next.dead, next.requeue)
+		t.Errorf("dead, requeue: got = %d, %d, want = 1, 0", next.dead, next.requeue)
 	}
 	if got := cap.result(); got != nil {
-		t.Errorf("error emitter called with action %v, want no call for a skipped dead-letter", got.Action)
+		t.Errorf("error emitter: got = call with action %v, want = no call for a skipped dead-letter", got.Action)
 	}
 }
 
@@ -522,7 +522,7 @@ func TestHandleAsync_RespectsBatchSize(t *testing.T) {
 
 	q := &mockQueue{next: next}
 
-	future := HandleAsync(context.Background(), q, 3, 2, func(context.Context, string, workqueue.Options) error {
+	future := HandleAsync(t.Context(), q, 3, 2, func(context.Context, string, workqueue.Options) error {
 		return nil
 	}, 0)
 
@@ -536,7 +536,7 @@ func TestHandleAsync_RespectsBatchSize(t *testing.T) {
 	}
 
 	if launched != 2 {
-		t.Fatalf("expected to launch 2 keys, got %d", launched)
+		t.Fatalf("launched keys: got = %d, want = 2", launched)
 	}
 }
 
@@ -561,7 +561,7 @@ func TestHandleAsync_RespectsOwnerConcurrency(t *testing.T) {
 		next: next,
 	}
 
-	future := HandleAsync(context.Background(), q, 5, 0, func(context.Context, string, workqueue.Options) error {
+	future := HandleAsync(t.Context(), q, 5, 0, func(context.Context, string, workqueue.Options) error {
 		return nil
 	}, 0, WithOwnerConcurrency(2))
 	if err := future(); err != nil {
@@ -573,7 +573,7 @@ func TestHandleAsync_RespectsOwnerConcurrency(t *testing.T) {
 		launched += k.complete
 	}
 	if launched != 1 {
-		t.Fatalf("expected to launch 1 key, got %d", launched)
+		t.Fatalf("launched keys: got = %d, want = 1", launched)
 	}
 }
 
@@ -588,23 +588,23 @@ func TestHandleAsync_OwnerConcurrencyAtLimit(t *testing.T) {
 		next: []workqueue.QueuedKey{next},
 	}
 
-	future := HandleAsync(context.Background(), q, 2, 0, func(context.Context, string, workqueue.Options) error {
+	future := HandleAsync(t.Context(), q, 2, 0, func(context.Context, string, workqueue.Options) error {
 		return nil
 	}, 0, WithOwnerConcurrency(1))
 	if err := future(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if next.complete != 0 {
-		t.Fatalf("expected no keys to launch, got %d", next.complete)
+		t.Fatalf("launched keys: got = %d, want = 0", next.complete)
 	}
 }
 
 func TestHandleAsync_OwnerConcurrencyRequiresIdentity(t *testing.T) {
-	future := HandleAsync(context.Background(), &mockQueue{}, 1, 0, func(context.Context, string, workqueue.Options) error {
+	future := HandleAsync(t.Context(), &mockQueue{}, 1, 0, func(context.Context, string, workqueue.Options) error {
 		return nil
 	}, 0, WithOwnerConcurrency(1))
 	if err := future(); err == nil {
-		t.Fatal("expected an error for an empty identity")
+		t.Fatalf("error for empty identity: got = %v, want = non-nil", err)
 	}
 }
 
@@ -617,7 +617,7 @@ func TestHandleAsync_RequeueSucceedsWithCanceledContext(t *testing.T) {
 	q := &mockQueue{next: []workqueue.QueuedKey{next}}
 
 	// Create a context that we'll cancel during the callback
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 
 	future := HandleAsync(ctx, q, 1, 0, func(context.Context, string, workqueue.Options) error {
 		// Simulate SIGTERM arriving during work - cancel the context
@@ -633,7 +633,7 @@ func TestHandleAsync_RequeueSucceedsWithCanceledContext(t *testing.T) {
 
 	// Critical: Requeue should have been called despite context cancellation
 	if next.requeue != 1 {
-		t.Errorf("expected Requeue to be called even with canceled context, got requeue=%d", next.requeue)
+		t.Errorf("requeue with canceled context: got = %d, want = 1", next.requeue)
 	}
 }
 
@@ -643,7 +643,7 @@ func TestHandleAsync_CompleteSucceedsWithCanceledContext(t *testing.T) {
 	next := &mockKey{name: "will-succeed"}
 	q := &mockQueue{next: []workqueue.QueuedKey{next}}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 
 	future := HandleAsync(ctx, q, 1, 0, func(context.Context, string, workqueue.Options) error {
 		// Simulate context cancellation happening right before completion
@@ -657,7 +657,7 @@ func TestHandleAsync_CompleteSucceedsWithCanceledContext(t *testing.T) {
 
 	// Critical: Complete should have been called despite context cancellation
 	if next.complete != 1 {
-		t.Errorf("expected Complete to be called even with canceled context, got complete=%d", next.complete)
+		t.Errorf("complete with canceled context: got = %d, want = 1", next.complete)
 	}
 }
 
@@ -667,7 +667,7 @@ func TestHandleAsync_OrphanRequeueSucceedsWithCanceledContext(t *testing.T) {
 	orphan := &mockKey{name: "orphan", orphaned: true}
 	q := &mockQueue{wip: []workqueue.ObservedInProgressKey{&mockInProgressKey{mockKey: orphan}}}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	// Cancel immediately
 	cancel()
 
@@ -682,7 +682,7 @@ func TestHandleAsync_OrphanRequeueSucceedsWithCanceledContext(t *testing.T) {
 
 	// Critical: Orphan requeue should succeed despite canceled context
 	if orphan.requeue != 1 {
-		t.Errorf("expected orphaned key requeue even with canceled context, got requeue=%d", orphan.requeue)
+		t.Errorf("orphan requeue with canceled context: got = %d, want = 1", orphan.requeue)
 	}
 }
 
@@ -694,7 +694,7 @@ func TestHandleAsync_QueueKeysBasic(t *testing.T) {
 	next := &mockKey{name: "parent"}
 	q := &mockQueue{next: []workqueue.QueuedKey{next}}
 
-	future := HandleAsync(context.Background(), q, 1, 0, func(context.Context, string, workqueue.Options) error {
+	future := HandleAsync(t.Context(), q, 1, 0, func(context.Context, string, workqueue.Options) error {
 		return workqueue.QueueKeys(
 			workqueue.QueueKey{Key: "child1"},
 			workqueue.QueueKey{Key: "child2"},
@@ -707,18 +707,18 @@ func TestHandleAsync_QueueKeysBasic(t *testing.T) {
 
 	// Parent should be completed
 	if next.complete != 1 {
-		t.Errorf("expected Complete to be called, got complete=%d", next.complete)
+		t.Errorf("Complete calls: got = %d, want = 1", next.complete)
 	}
 
 	// Children should be queued
 	queued := q.getQueued()
 	if len(queued) != 2 {
-		t.Fatalf("expected 2 keys to be queued, got %d", len(queued))
+		t.Fatalf("queued keys: got = %d, want = 2", len(queued))
 	}
 	wantKeys := []string{"child1", "child2"}
 	for i, want := range wantKeys {
 		if queued[i].key != want {
-			t.Errorf("queued[%d].key: got = %q, wanted = %q", i, queued[i].key, want)
+			t.Errorf("queued[%d].key: got = %q, want = %q", i, queued[i].key, want)
 		}
 	}
 }
@@ -729,7 +729,7 @@ func TestHandleAsync_QueueKeysWithPriority(t *testing.T) {
 	next := &mockKey{name: "parent"}
 	q := &mockQueue{next: []workqueue.QueuedKey{next}}
 
-	future := HandleAsync(context.Background(), q, 1, 0, func(context.Context, string, workqueue.Options) error {
+	future := HandleAsync(t.Context(), q, 1, 0, func(context.Context, string, workqueue.Options) error {
 		return workqueue.QueueKeys(
 			workqueue.QueueKey{Key: "high", Priority: 100},
 			workqueue.QueueKey{Key: "low", Priority: 10},
@@ -742,15 +742,15 @@ func TestHandleAsync_QueueKeysWithPriority(t *testing.T) {
 
 	queued := q.getQueued()
 	if len(queued) != 2 {
-		t.Fatalf("expected 2 keys to be queued, got %d", len(queued))
+		t.Fatalf("queued keys: got = %d, want = 2", len(queued))
 	}
 
 	// Verify priorities were passed correctly
 	if queued[0].opts.Priority != 100 {
-		t.Errorf("queued[0].opts.Priority: got = %d, wanted = 100", queued[0].opts.Priority)
+		t.Errorf("queued[0].opts.Priority: got = %d, want = 100", queued[0].opts.Priority)
 	}
 	if queued[1].opts.Priority != 10 {
-		t.Errorf("queued[1].opts.Priority: got = %d, wanted = 10", queued[1].opts.Priority)
+		t.Errorf("queued[1].opts.Priority: got = %d, want = 10", queued[1].opts.Priority)
 	}
 }
 
@@ -763,7 +763,7 @@ func TestHandleAsync_QueueKeysWithDelay(t *testing.T) {
 	delaySeconds := int64(60)
 	before := time.Now()
 
-	future := HandleAsync(context.Background(), q, 1, 0, func(context.Context, string, workqueue.Options) error {
+	future := HandleAsync(t.Context(), q, 1, 0, func(context.Context, string, workqueue.Options) error {
 		return workqueue.QueueKeys(
 			workqueue.QueueKey{Key: "delayed", DelaySeconds: delaySeconds},
 		)
@@ -777,7 +777,7 @@ func TestHandleAsync_QueueKeysWithDelay(t *testing.T) {
 
 	queued := q.getQueued()
 	if len(queued) != 1 {
-		t.Fatalf("expected 1 key to be queued, got %d", len(queued))
+		t.Fatalf("queued keys: got = %d, want = 1", len(queued))
 	}
 
 	// NotBefore should be approximately now + delaySeconds
@@ -785,10 +785,10 @@ func TestHandleAsync_QueueKeysWithDelay(t *testing.T) {
 	maxNotBefore := after.Add(time.Duration(delaySeconds) * time.Second)
 
 	if queued[0].opts.NotBefore.Before(expectedNotBefore) {
-		t.Errorf("NotBefore too early: got = %v, wanted >= %v", queued[0].opts.NotBefore, expectedNotBefore)
+		t.Errorf("NotBefore too early: got = %v, want >= %v", queued[0].opts.NotBefore, expectedNotBefore)
 	}
 	if queued[0].opts.NotBefore.After(maxNotBefore) {
-		t.Errorf("NotBefore too late: got = %v, wanted <= %v", queued[0].opts.NotBefore, maxNotBefore)
+		t.Errorf("NotBefore too late: got = %v, want <= %v", queued[0].opts.NotBefore, maxNotBefore)
 	}
 }
 
@@ -798,7 +798,7 @@ func TestHandleAsync_QueueKeysOnFailure(t *testing.T) {
 	next := &mockKey{name: "parent"}
 	q := &mockQueue{next: []workqueue.QueuedKey{next}}
 
-	future := HandleAsync(context.Background(), q, 1, 0, func(context.Context, string, workqueue.Options) error {
+	future := HandleAsync(t.Context(), q, 1, 0, func(context.Context, string, workqueue.Options) error {
 		// Return a real error - queue_keys should NOT be processed
 		return errors.New("processing failed")
 	}, 0)
@@ -809,16 +809,16 @@ func TestHandleAsync_QueueKeysOnFailure(t *testing.T) {
 
 	// Parent should be requeued (failed)
 	if next.requeue != 1 {
-		t.Errorf("expected Requeue to be called, got requeue=%d", next.requeue)
+		t.Errorf("Requeue calls: got = %d, want = 1", next.requeue)
 	}
 	if next.complete != 0 {
-		t.Errorf("expected Complete NOT to be called, got complete=%d", next.complete)
+		t.Errorf("Complete calls: got = %d, want = 0", next.complete)
 	}
 
 	// No children should be queued
 	queued := q.getQueued()
 	if len(queued) != 0 {
-		t.Errorf("expected 0 keys to be queued on failure, got %d", len(queued))
+		t.Errorf("queued keys on failure: got = %d, want = 0", len(queued))
 	}
 }
 
@@ -828,7 +828,7 @@ func TestHandleAsync_QueueKeysSelf(t *testing.T) {
 	next := &mockKey{name: "self-requeue"}
 	q := &mockQueue{next: []workqueue.QueuedKey{next}}
 
-	future := HandleAsync(context.Background(), q, 1, 0, func(_ context.Context, key string, _ workqueue.Options) error {
+	future := HandleAsync(t.Context(), q, 1, 0, func(_ context.Context, key string, _ workqueue.Options) error {
 		// Requeue self via QueueKeys
 		return workqueue.QueueKeys(
 			workqueue.QueueKey{Key: key, DelaySeconds: 30},
@@ -841,16 +841,16 @@ func TestHandleAsync_QueueKeysSelf(t *testing.T) {
 
 	// Current key should be completed (in-progress work done)
 	if next.complete != 1 {
-		t.Errorf("expected Complete to be called, got complete=%d", next.complete)
+		t.Errorf("Complete calls: got = %d, want = 1", next.complete)
 	}
 
 	// Self should be queued again
 	queued := q.getQueued()
 	if len(queued) != 1 {
-		t.Fatalf("expected 1 key to be queued, got %d", len(queued))
+		t.Fatalf("queued keys: got = %d, want = 1", len(queued))
 	}
 	if queued[0].key != "self-requeue" {
-		t.Errorf("queued key: got = %q, wanted = %q", queued[0].key, "self-requeue")
+		t.Errorf("queued key: got = %q, want = %q", queued[0].key, "self-requeue")
 	}
 }
 
@@ -859,7 +859,7 @@ func TestHandleAsync_QueueKeysAndChildren(t *testing.T) {
 	next := &mockKey{name: "parent"}
 	q := &mockQueue{next: []workqueue.QueuedKey{next}}
 
-	future := HandleAsync(context.Background(), q, 1, 0, func(_ context.Context, key string, _ workqueue.Options) error {
+	future := HandleAsync(t.Context(), q, 1, 0, func(_ context.Context, key string, _ workqueue.Options) error {
 		return workqueue.QueueKeys(
 			workqueue.QueueKey{Key: "child1"},
 			workqueue.QueueKey{Key: "child2", Priority: 50},
@@ -873,19 +873,19 @@ func TestHandleAsync_QueueKeysAndChildren(t *testing.T) {
 
 	// Current key should be completed
 	if next.complete != 1 {
-		t.Errorf("expected Complete to be called, got complete=%d", next.complete)
+		t.Errorf("Complete calls: got = %d, want = 1", next.complete)
 	}
 
 	// All three keys should be queued
 	queued := q.getQueued()
 	if len(queued) != 3 {
-		t.Fatalf("expected 3 keys to be queued, got %d", len(queued))
+		t.Fatalf("queued keys: got = %d, want = 3", len(queued))
 	}
 
 	wantKeys := []string{"child1", "child2", "parent"}
 	for i, want := range wantKeys {
 		if queued[i].key != want {
-			t.Errorf("queued[%d].key: got = %q, wanted = %q", i, queued[i].key, want)
+			t.Errorf("queued[%d].key: got = %q, want = %q", i, queued[i].key, want)
 		}
 	}
 }
@@ -899,7 +899,7 @@ func TestHandleAsync_QueueKeysFailure(t *testing.T) {
 		failKey: "fail-me", // Queue will fail for this key
 	}
 
-	future := HandleAsync(context.Background(), q, 1, 0, func(context.Context, string, workqueue.Options) error {
+	future := HandleAsync(t.Context(), q, 1, 0, func(context.Context, string, workqueue.Options) error {
 		return workqueue.QueueKeys(
 			workqueue.QueueKey{Key: "child1"},
 			workqueue.QueueKey{Key: "fail-me"}, // This will fail
@@ -913,19 +913,19 @@ func TestHandleAsync_QueueKeysFailure(t *testing.T) {
 
 	// Parent should be requeued (queue operation failed)
 	if next.requeue != 1 {
-		t.Errorf("expected Requeue to be called, got requeue=%d", next.requeue)
+		t.Errorf("Requeue calls: got = %d, want = 1", next.requeue)
 	}
 	if next.complete != 0 {
-		t.Errorf("expected Complete NOT to be called, got complete=%d", next.complete)
+		t.Errorf("Complete calls: got = %d, want = 0", next.complete)
 	}
 
 	// Only child1 should have been queued (before the failure)
 	queued := q.getQueued()
 	if len(queued) != 1 {
-		t.Fatalf("expected 1 key to be queued before failure, got %d", len(queued))
+		t.Fatalf("queued keys before failure: got = %d, want = 1", len(queued))
 	}
 	if queued[0].key != "child1" {
-		t.Errorf("queued key: got = %q, wanted = %q", queued[0].key, "child1")
+		t.Errorf("queued key: got = %q, want = %q", queued[0].key, "child1")
 	}
 }
 
@@ -935,7 +935,7 @@ func TestHandleAsync_EmptyQueueKeys(t *testing.T) {
 	next := &mockKey{name: "parent"}
 	q := &mockQueue{next: []workqueue.QueuedKey{next}}
 
-	future := HandleAsync(context.Background(), q, 1, 0, func(context.Context, string, workqueue.Options) error {
+	future := HandleAsync(t.Context(), q, 1, 0, func(context.Context, string, workqueue.Options) error {
 		// Empty QueueKeys returns nil
 		return workqueue.QueueKeys()
 	}, 0)
@@ -946,13 +946,13 @@ func TestHandleAsync_EmptyQueueKeys(t *testing.T) {
 
 	// Parent should be completed
 	if next.complete != 1 {
-		t.Errorf("expected Complete to be called, got complete=%d", next.complete)
+		t.Errorf("Complete calls: got = %d, want = 1", next.complete)
 	}
 
 	// No keys should be queued
 	queued := q.getQueued()
 	if len(queued) != 0 {
-		t.Errorf("expected 0 keys to be queued, got %d", len(queued))
+		t.Errorf("queued keys: got = %d, want = 0", len(queued))
 	}
 }
 
@@ -1001,7 +1001,7 @@ func TestServiceCallback_QueueKeys(t *testing.T) {
 			client := &mockWorkqueueServiceClient{resp: tt.resp}
 			cb := ServiceCallback(client)
 
-			err := cb(context.Background(), "test-key", workqueue.Options{})
+			err := cb(t.Context(), "test-key", workqueue.Options{})
 			gotKeys := workqueue.GetQueueKeys(err)
 
 			if diff := cmp.Diff(tt.wantKeys, gotKeys); diff != "" {
@@ -1021,20 +1021,20 @@ func TestServiceCallback_RequeueAfter(t *testing.T) {
 	}
 	cb := ServiceCallback(client)
 
-	err := cb(context.Background(), "test-key", workqueue.Options{})
+	err := cb(t.Context(), "test-key", workqueue.Options{})
 
 	// Should be a RequeueAfter error, not QueueKeys
 	delay, ok := workqueue.GetRequeueDelay(err)
 	if !ok {
-		t.Fatal("expected RequeueAfter error")
+		t.Fatal("GetRequeueDelay: got = false, want = true")
 	}
 	if delay != 30*time.Second {
-		t.Errorf("delay: got = %v, wanted = 30s", delay)
+		t.Errorf("delay: got = %v, want = 30s", delay)
 	}
 
 	// Should NOT have queue keys
 	if keys := workqueue.GetQueueKeys(err); keys != nil {
-		t.Errorf("expected no queue keys, got %v", keys)
+		t.Errorf("queue keys: got = %v, want = nil", keys)
 	}
 }
 
@@ -1229,10 +1229,10 @@ func TestHandleAsync_InterruptedByShutdown_RefundsAttempt(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if next.dead != 0 {
-		t.Errorf("dead-lettered %d times, want 0: the budget is not spent", next.dead)
+		t.Errorf("dead-letter calls: got = %d, want = 0: the budget is not spent", next.dead)
 	}
 	if next.requeueOpts != 1 {
-		t.Fatalf("RequeueWithOptions calls = %d, want 1", next.requeueOpts)
+		t.Fatalf("RequeueWithOptions calls: got = %d, want = 1", next.requeueOpts)
 	}
 	if next.lastReqOpts.BackoffDelay <= 0 || !next.lastReqOpts.RefundAttempt || next.lastReqOpts.Delay != 0 {
 		t.Errorf("requeue options: got = %+v, want backoff with current attempt refunded", next.lastReqOpts)
@@ -1256,14 +1256,14 @@ func TestHandleAsync_InterruptedWithoutRetryBudget_RequeuesOnDrainSchedule(t *te
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if next.dead != 0 {
-		t.Errorf("dead-lettered %d times, want 0", next.dead)
+		t.Errorf("dead-letter calls: got = %d, want = 0", next.dead)
 	}
 	if next.requeueOpts != 1 {
-		t.Fatalf("RequeueWithOptions calls = %d, want 1", next.requeueOpts)
+		t.Fatalf("RequeueWithOptions calls: got = %d, want = 1", next.requeueOpts)
 	}
 	lo, hi := workqueue.DrainRequeueDelay, workqueue.DrainRequeueDelay+workqueue.DrainRequeueJitter
 	if got := next.lastReqOpts.BackoffDelay; got < lo || got >= hi {
-		t.Errorf("BackoffDelay = %v, want in [%v, %v)", got, lo, hi)
+		t.Errorf("BackoffDelay: got = %v, want in [%v, %v)", got, lo, hi)
 	}
 }
 
@@ -1340,10 +1340,10 @@ func TestHandleAsync_FailureWithLiveContext_ConsumesAttempt(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if next.requeueOpts != 1 {
-		t.Fatalf("RequeueWithOptions calls = %d, want 1", next.requeueOpts)
+		t.Fatalf("RequeueWithOptions calls: got = %d, want = 1", next.requeueOpts)
 	}
 	if next.lastReqOpts.BackoffDelay <= 0 || next.lastReqOpts.Delay != 0 {
-		t.Errorf("requeue options = %+v, want a BackoffDelay (attempt kept) and no Delay", next.lastReqOpts)
+		t.Errorf("requeue options: got = %+v, want a BackoffDelay (attempt kept) and no Delay", next.lastReqOpts)
 	}
 }
 
