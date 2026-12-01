@@ -89,8 +89,9 @@ WITH prices AS (
     -- turn whose cache_ttl_seconds is 3600 or more writes at the 1h rate, 2x
     -- input on Anthropic, Vertex and Bedrock alike; the final SELECT gets it by
     -- scaling the 5m rate by 1.6, so every Claude row must keep 5m = 1.25x input.
-    -- Cache read = 0.1x input, except Fable 5.1 (0.025x), Opus 5.5 and
-    -- Sonnet 5.5 (0.05x), whose rows carry the reduced rate directly.
+    -- Cache read = 0.1x input, except Fable 5.1, Fable 5.2 and Mythos 5.1
+    -- (0.025x), Opus 5.5 and Sonnet 5.5 (0.05x), whose rows carry the reduced
+    -- rate directly.
     STRUCT(
       'claude-opus-4-7' AS pricing_model, 'Standard' AS pricing_tier,
       CAST(NULL AS STRING) AS pricing_provider,  -- NULL = rate applies to any provider
@@ -98,6 +99,13 @@ WITH prices AS (
       5.0e-7 AS cache_read_price, 6.25e-6 AS cache_creation_price),
     STRUCT('claude-fable-5',      'Standard', NULL, 1.0e-5, 5.0e-5,  1.0e-6, 1.25e-5),
     STRUCT('claude-fable-5-1',    'Standard', NULL, 1.0e-5, 5.0e-5,  2.5e-7, 1.25e-5),
+    -- Fable 5.2: $8 in / $40 out / $0.20 cache read / $10 5m cache write per
+    -- MTok. Mythos 5.1 is Fable 5.1 under the Project Glasswing id; the page
+    -- lists it, with limited availability, at Fable 5.1's rates. Neither has
+    -- a long-context tier. Retrieved 2026-11-30 from
+    -- https://platform.claude.com/docs/en/about-claude/pricing
+    STRUCT('claude-fable-5-2',    'Standard', NULL, 8.0e-6, 4.0e-5,  2.0e-7, 1.0e-5),
+    STRUCT('claude-mythos-5-1',   'Standard', NULL, 1.0e-5, 5.0e-5,  2.5e-7, 1.25e-5),
     STRUCT('claude-opus-5-5',     'Standard', NULL, 4.0e-6, 2.0e-5,  2.0e-7, 5.0e-6),
     STRUCT('claude-opus-5',       'Standard', NULL, 5.0e-6, 2.5e-5,  5.0e-7, 6.25e-6),
     STRUCT('claude-opus-4-8',     'Standard', NULL, 5.0e-6, 2.5e-5,  5.0e-7, 6.25e-6),
@@ -215,6 +223,8 @@ matched AS (
     a.* EXCEPT (model_for_pricing),
     CASE
       WHEN REGEXP_CONTAINS(LOWER(IFNULL(a.model_for_pricing, '')), r'^(anthropic/)?claude-fable-5-1(@.*)?$')                      THEN 'claude-fable-5-1'
+      WHEN REGEXP_CONTAINS(LOWER(IFNULL(a.model_for_pricing, '')), r'^(anthropic/)?claude-fable-5-2(@.*)?$')                      THEN 'claude-fable-5-2'
+      WHEN REGEXP_CONTAINS(LOWER(IFNULL(a.model_for_pricing, '')), r'^(anthropic/)?claude-mythos-5-1(@.*)?$')                     THEN 'claude-mythos-5-1'
       WHEN REGEXP_CONTAINS(LOWER(IFNULL(a.model_for_pricing, '')), r'^(anthropic/)?claude-fable-5(@.*)?$')                        THEN 'claude-fable-5'
       WHEN REGEXP_CONTAINS(LOWER(IFNULL(a.model_for_pricing, '')), r'^(anthropic/)?claude-opus-5-5(@.*)?$')                       THEN 'claude-opus-5-5'
       WHEN REGEXP_CONTAINS(LOWER(IFNULL(a.model_for_pricing, '')), r'^(anthropic/)?claude-opus-5(@.*)?$')                         THEN 'claude-opus-5'
