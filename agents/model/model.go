@@ -260,7 +260,7 @@ func Resolve(id string) Info {
 		return claudeInfo(strings.TrimPrefix(id, "anthropic."))
 	case strings.HasPrefix(lower, "claude-"):
 		return claudeInfo(id)
-	case strings.HasPrefix(lower, "jev-"), lower == "hopper":
+	case strings.HasPrefix(lower, "jev-"), lower == "hopper", strings.HasPrefix(lower, "decision-models/baseten-"):
 		// System One has no effort, sampling, or thinking surface: the request
 		// is state plus typed questions, so Info carries only the backend.
 		return Info{Backend: BackendSystemOne}
