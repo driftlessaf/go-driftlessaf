@@ -34,4 +34,13 @@ SPDX-License-Identifier: Apache-2.0
 // only windows verified against the provider. Every other id reports 0,
 // which means unknown, and a caller that needs a window must supply it.
 // Add an id to the table only after its window is verified.
+//
+// Info.PromptProfile groups models that take the same prompt text, so a prompt
+// overlay can target the group rather than each id. Claude profiles list exact
+// base ids, because models of one family can need different text. Every Gemini
+// 4 id is in the gemini-4 profile by prefix, like the rest of the Gemini 4
+// surface. An id in no profile reports PromptProfileNone. Adding an id to a
+// profile changes the resolved prompt of every agent with an overlay on that
+// profile, so the same change must update those agents' resolved-prompt
+// goldens. CanonicalID gives the base id that exact-id overlays match.
 package model

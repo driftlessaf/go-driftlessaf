@@ -50,7 +50,12 @@ func TestResolve(t *testing.T) {
 	// reasoning parameter out.
 	claudeNoToolReasoning := claudeAutoToolChoice
 	claudeNoToolReasoning.OmitToolReasoning = true
-	claudeOpus55 := claudeNoToolReasoning
+	// Fable 5.2 and Mythos 5.2 share the claude-5-2 prompt profile.
+	claude52 := claudeNoToolReasoning
+	claude52.PromptProfile = model.PromptProfileClaude52
+	claudeSonnet55 := claudeNoToolReasoning
+	claudeSonnet55.PromptProfile = model.PromptProfileClaude55
+	claudeOpus55 := claudeSonnet55
 	claudeOpus55.ContextWindow = 1_000_000
 	// Mythos 5.1 is Fable 5.1 under another id, with its window listed.
 	claudeMythos51 := claudeAutoToolChoice
@@ -60,6 +65,7 @@ func TestResolve(t *testing.T) {
 	claudeHaiku55 := claudeAdaptive
 	claudeHaiku55.ContextWindow = 1_000_000
 	claudeHaiku55.OmitToolReasoning = true
+	claudeHaiku55.PromptProfile = model.PromptProfileClaude55
 	geminiBudget := model.Info{
 		Backend:         model.BackendGemini,
 		Efforts:         fullScale,
@@ -74,7 +80,8 @@ func TestResolve(t *testing.T) {
 	}
 	// gemini4 is the Gemini 4 surface: thinking levels only, no explicit
 	// context cache, long decodes up to the shared 1,048,576-token window,
-	// tools without the injected reasoning parameter, and no thinking summaries.
+	// tools without the injected reasoning parameter, no thinking summaries,
+	// and the gemini-4 prompt profile.
 	gemini4 := geminiLevel
 	gemini4.NoThinkingBudget = true
 	gemini4.SamplingParams = false
@@ -83,6 +90,7 @@ func TestResolve(t *testing.T) {
 	gemini4.LongDecode = true
 	gemini4.OmitToolReasoning = true
 	gemini4.OmitThinkingSummaries = true
+	gemini4.PromptProfile = model.PromptProfileGemini4
 	gemini4Argon := gemini4
 	gemini4Argon.ContextWindow = 1_048_576
 	// Neon and Hydrogen also take the XHIGH thinking level.
@@ -113,19 +121,19 @@ func TestResolve(t *testing.T) {
 		{"claude-fable-5-1@default", claudeAutoToolChoice},
 		{"anthropic.claude-fable-5-1", claudeAutoToolChoice},
 		{"claude-fable-5-10", claudeAdaptive},
-		{"claude-fable-5-2", claudeNoToolReasoning},
-		{"claude-fable-5-2@default", claudeNoToolReasoning},
-		{"anthropic.claude-fable-5-2", claudeNoToolReasoning},
+		{"claude-fable-5-2", claude52},
+		{"claude-fable-5-2@default", claude52},
+		{"anthropic.claude-fable-5-2", claude52},
 		{"claude-fable-5-20", claudeAdaptive},
-		{"claude-mythos-5-2", claudeNoToolReasoning},
-		{"claude-mythos-5-2@default", claudeNoToolReasoning},
-		{"anthropic.claude-mythos-5-2", claudeNoToolReasoning},
+		{"claude-mythos-5-2", claude52},
+		{"claude-mythos-5-2@default", claude52},
+		{"anthropic.claude-mythos-5-2", claude52},
 		{"claude-opus-5-5", claudeOpus55},
 		{"claude-opus-5-5@default", claudeOpus55},
 		{"claude-opus-5", claudeAdaptive},
-		{"claude-sonnet-5-5", claudeNoToolReasoning},
-		{"claude-sonnet-5-5@default", claudeNoToolReasoning},
-		{"anthropic.claude-sonnet-5-5", claudeNoToolReasoning},
+		{"claude-sonnet-5-5", claudeSonnet55},
+		{"claude-sonnet-5-5@default", claudeSonnet55},
+		{"anthropic.claude-sonnet-5-5", claudeSonnet55},
 		{"anthropic.claude-sonnet-5", claudeAdaptive},
 		{"anthropic.claude-sonnet-4-6", claudeAdaptiveBudget},
 		{"meta/llama-3.3-70b-instruct-maas", openAICompat},
@@ -344,6 +352,97 @@ func TestResolveXHighThinkingLevel(t *testing.T) {
 			t.Parallel()
 			if got := model.Resolve(tt.id).XHighThinkingLevel; got != tt.want {
 				t.Errorf("Resolve(%q).XHighThinkingLevel: got = %t, want = %t", tt.id, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestResolvePromptProfile pins which ids are in a prompt profile. A Claude id
+// is in one only by its exact base id, in every provider spelling, so a
+// neighbouring id, an older family member or a future model is in none. A
+// Gemini id is in one by the Gemini 4 prefix. The canonical id of each id
+// keeps its profile, so exact-id and profile overlays agree on the model.
+func TestResolvePromptProfile(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		id   string
+		want model.PromptProfile
+	}{
+		{"claude-fable-5-2", model.PromptProfileClaude52},
+		{"claude-fable-5-2@default", model.PromptProfileClaude52},
+		{"anthropic.claude-fable-5-2", model.PromptProfileClaude52},
+		{"claude-mythos-5-2", model.PromptProfileClaude52},
+		{"claude-mythos-5-2@default", model.PromptProfileClaude52},
+		{"anthropic.claude-mythos-5-2", model.PromptProfileClaude52},
+		{"claude-opus-5-5", model.PromptProfileClaude55},
+		{"claude-opus-5-5@default", model.PromptProfileClaude55},
+		{"anthropic.claude-opus-5-5", model.PromptProfileClaude55},
+		{"claude-sonnet-5-5", model.PromptProfileClaude55},
+		{"claude-sonnet-5-5@default", model.PromptProfileClaude55},
+		{"anthropic.claude-sonnet-5-5", model.PromptProfileClaude55},
+		{"claude-haiku-5-5", model.PromptProfileClaude55},
+		{"claude-haiku-5-5@default", model.PromptProfileClaude55},
+		{"anthropic.claude-haiku-5-5", model.PromptProfileClaude55},
+		{"claude-fable-5-1", model.PromptProfileNone},
+		{"claude-mythos-5-1", model.PromptProfileNone},
+		{"claude-fable-5-20", model.PromptProfileNone},
+		{"claude-fable-5", model.PromptProfileNone},
+		{"claude-opus-5", model.PromptProfileNone},
+		{"claude-opus-4-8", model.PromptProfileNone},
+		{"claude-sonnet-5", model.PromptProfileNone},
+		{"claude-sonnet-6", model.PromptProfileNone},
+		// The tables match case-sensitively, like the other Claude tables.
+		{"CLAUDE-OPUS-5-5", model.PromptProfileNone},
+		{"gemini-4-neon", model.PromptProfileGemini4},
+		{"gemini-4-hydrogen", model.PromptProfileGemini4},
+		{"gemini-4-argon-cyber-permissive", model.PromptProfileGemini4},
+		{"gemini-4-carbon", model.PromptProfileGemini4},
+		{"gemini-3.8-flash", model.PromptProfileNone},
+		{"gemini-2.5-pro", model.PromptProfileNone},
+		{"gpt-5.6-terra", model.PromptProfileNone},
+		{"xai/grok-4.7", model.PromptProfileNone},
+		{"jev-latest", model.PromptProfileNone},
+		{"", model.PromptProfileNone},
+	}
+	for _, tt := range tests {
+		t.Run(tt.id, func(t *testing.T) {
+			t.Parallel()
+			if got := model.Resolve(tt.id).PromptProfile; got != tt.want {
+				t.Errorf("Resolve(%q).PromptProfile: got = %q, want = %q", tt.id, got, tt.want)
+			}
+			canonical := model.CanonicalID(tt.id)
+			if got := model.Resolve(canonical).PromptProfile; got != tt.want {
+				t.Errorf("Resolve(CanonicalID(%q) = %q).PromptProfile: got = %q, want = %q", tt.id, canonical, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestCanonicalID(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		id   string
+		want string
+	}{
+		{"claude-opus-5-5", "claude-opus-5-5"},
+		{"claude-opus-5-5@default", "claude-opus-5-5"},
+		{"anthropic.claude-opus-5-5", "claude-opus-5-5"},
+		{"claude-3-5-haiku@20241022", "claude-3-5-haiku"},
+		{"anthropic.claude-opus-4-1-20250805-v1:0", "claude-opus-4-1-20250805-v1:0"},
+		// Only a Claude id loses the Bedrock prefix, as in Resolve.
+		{"anthropic.embed-1", "anthropic.embed-1"},
+		{"gemini-4-neon", "gemini-4-neon"},
+		{"gpt-5.6-terra", "gpt-5.6-terra"},
+		{"meta/llama-3.3-70b-instruct-maas", "meta/llama-3.3-70b-instruct-maas"},
+		{"", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.id, func(t *testing.T) {
+			t.Parallel()
+			if got := model.CanonicalID(tt.id); got != tt.want {
+				t.Errorf("CanonicalID(%q): got = %q, want = %q", tt.id, got, tt.want)
 			}
 		})
 	}

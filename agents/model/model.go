@@ -50,6 +50,21 @@ const (
 	ThinkingControlLevel ThinkingControl = "level"
 )
 
+// PromptProfile names a group of models that take the same prompt text. A
+// prompt overlay can target a profile instead of listing each model id.
+type PromptProfile string
+
+const (
+	// PromptProfileNone is the zero value, for ids in no profile.
+	PromptProfileNone PromptProfile = ""
+	// PromptProfileClaude52 covers Fable 5.2 and Mythos 5.2.
+	PromptProfileClaude52 PromptProfile = "claude-5-2"
+	// PromptProfileClaude55 covers Opus 5.5, Sonnet 5.5 and Haiku 5.5.
+	PromptProfileClaude55 PromptProfile = "claude-5-5"
+	// PromptProfileGemini4 covers every Gemini 4 id.
+	PromptProfileGemini4 PromptProfile = "gemini-4"
+)
+
 // Info describes the provider-side capabilities of a model.
 type Info struct {
 	// Backend is the provider surface the model id routes to.
@@ -110,6 +125,9 @@ type Info struct {
 	// summaries unless the caller opts in. The summaries only reach traces, and
 	// on Gemini 4 generating them adds model time to every turn.
 	OmitThinkingSummaries bool
+	// PromptProfile is the group of models that take the same prompt text as
+	// this one. PromptProfileNone means the id is in no profile.
+	PromptProfile PromptProfile
 }
 
 // SupportsEffort reports whether the provider accepts the effort level
@@ -208,6 +226,18 @@ var omitToolReasoningModels = []string{
 	"claude-mythos-5-2",
 }
 
+// claudePromptProfiles maps Claude base ids to their prompt profile. Keys are
+// exact base ids, not prefixes: models of one family can need different
+// prompt text, so a new model joins a profile only when someone adds it.
+var claudePromptProfiles = map[string]PromptProfile{
+	"claude-fable-5-2": PromptProfileClaude52,
+	// The same model as Fable 5.2 under the Project Glasswing id.
+	"claude-mythos-5-2": PromptProfileClaude52,
+	"claude-opus-5-5":   PromptProfileClaude55,
+	"claude-sonnet-5-5": PromptProfileClaude55,
+	"claude-haiku-5-5":  PromptProfileClaude55,
+}
+
 // noEffortModelPrefixes lists Claude id prefixes that predate the effort
 // parameter (output_config.effort): the API returns a 400 when it is set.
 // Unlisted ids — including future ones — are assumed effort-capable, so a
@@ -283,6 +313,19 @@ func Resolve(id string) Info {
 	}
 }
 
+// CanonicalID returns the model id without its provider spelling: the Bedrock
+// "anthropic." prefix of a Claude id is stripped, as Resolve strips it, and
+// any "@" suffix, such as Vertex AI's "@default", is cut. Every spelling of
+// one model returns the same id, so a caller can key its own exact-id table on
+// it.
+func CanonicalID(id string) string {
+	if strings.HasPrefix(strings.ToLower(id), "anthropic.claude-") {
+		id = strings.TrimPrefix(id, "anthropic.")
+	}
+	base, _, _ := strings.Cut(id, "@")
+	return base
+}
+
 // claudeInfo derives the capability surface for a Claude model id. The
 // exception-prefix tables match case-sensitively against the id as given,
 // mirroring how the Anthropic API matches model names.
@@ -293,6 +336,7 @@ func claudeInfo(id string) Info {
 	info.AutomaticToolChoiceOnly = slices.Contains(automaticToolChoiceOnlyModels, base)
 	info.ContextWindow = contextWindows[base]
 	info.OmitToolReasoning = slices.Contains(omitToolReasoningModels, base)
+	info.PromptProfile = claudePromptProfiles[base]
 	if !hasAnyPrefix(id, samplingParamsRemovedPrefixes) {
 		info.SamplingParams = true
 		info.ExtendedThinkingBudget = true
@@ -313,7 +357,8 @@ func claudeInfo(id string) Info {
 // surface: thinkingBudget and explicit context caches return a 400, a
 // generation can run to 1,048,576 output tokens through long decodes, and the
 // model thinks before every tool call, so tools leave out the injected
-// reasoning parameter.
+// reasoning parameter. Every id with the prefix is in the gemini-4 prompt
+// profile.
 // See: https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/guides/gemini-4-argon
 var gemini4Prefixes = []string{"gemini-4"}
 
@@ -352,6 +397,7 @@ func geminiInfo(id string) Info {
 		info.LongDecode = true
 		info.OmitToolReasoning = true
 		info.OmitThinkingSummaries = true
+		info.PromptProfile = PromptProfileGemini4
 	}
 	return info
 }

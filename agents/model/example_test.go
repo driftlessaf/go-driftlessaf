@@ -37,6 +37,24 @@ func ExampleInfo_SupportsEffort() {
 	// true
 }
 
+func ExampleResolve_promptProfile() {
+	fmt.Println(model.Resolve("claude-opus-5-5@default").PromptProfile)
+	fmt.Println(model.Resolve("gemini-4-hydrogen").PromptProfile)
+	fmt.Println(model.Resolve("claude-fable-5-1").PromptProfile == model.PromptProfileNone)
+	// Output:
+	// claude-5-5
+	// gemini-4
+	// true
+}
+
+func ExampleCanonicalID() {
+	fmt.Println(model.CanonicalID("anthropic.claude-haiku-5-5"))
+	fmt.Println(model.CanonicalID("claude-haiku-5-5@default"))
+	// Output:
+	// claude-haiku-5-5
+	// claude-haiku-5-5
+}
+
 func ExampleResolve_automaticToolChoice() {
 	fmt.Println(model.Resolve("claude-fable-5-1").AutomaticToolChoiceOnly)
 	fmt.Println(model.Resolve("claude-sonnet-5").AutomaticToolChoiceOnly)
