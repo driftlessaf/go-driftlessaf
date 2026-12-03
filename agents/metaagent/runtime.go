@@ -139,7 +139,8 @@ func (t Target) Resolve() (*Router, modelrouter.Selection, error) {
 }
 
 func (r *Runtime) resolve(config TargetConfig, selection modelrouter.Selection) (*Router, error) {
-	if _, err := r.routes.Resolve(selection); err != nil {
+	plan, err := r.routes.Resolve(selection)
+	if err != nil {
 		return nil, err
 	}
 	key := runtimeKey{backend: cmp.Or(config.Backend, string(config.Provider)), region: config.Region}
@@ -147,13 +148,16 @@ func (r *Runtime) resolve(config TargetConfig, selection modelrouter.Selection) 
 	if !ok || backend.provider != config.Provider {
 		return nil, fmt.Errorf("%w: backend %q is not configured for provider %q", ErrInvalidRouter, key.backend, config.Provider)
 	}
+	if err := checkServiceTier(backend.serviceTier, plan); err != nil {
+		return nil, fmt.Errorf("backend %q: %w", key.backend, err)
+	}
 	key.region = backend.region(config.Region)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if router, ok := r.routers[key]; ok {
 		return router, nil
 	}
-	router, err := backend.build(key.region, r.declarations[backend.provider])
+	router, err := backend.build(key.region, r.eligibleRoutes(backend))
 
 	if err != nil {
 		return nil, err
@@ -173,4 +177,22 @@ func NewWithTarget[Req promptbuilder.Bindable, Resp, CB any](ctx context.Context
 	}
 	config.MaxTokens = cmp.Or(config.MaxTokens, target.config.MaxTokens)
 	return NewRouted[Req](ctx, router, selection, config)
+}
+
+// eligibleRoutes returns the declared routes of backend's provider that its
+// service tier serves. Restricting the catalog keeps the router a tier
+// backend returns from resolving another selection on the ordinary adapter.
+func (r *Runtime) eligibleRoutes(backend Backend) []modelrouter.Route {
+	routes := r.declarations[backend.provider]
+	if backend.serviceTier == "" || backend.serviceTier == ServiceTierStandard {
+		return routes
+	}
+	eligible := make([]modelrouter.Route, 0, len(routes))
+	for _, route := range routes {
+		plan, err := r.routes.Resolve(route.Selection)
+		if err == nil && checkServiceTier(backend.serviceTier, plan) == nil {
+			eligible = append(eligible, route)
+		}
+	}
+	return eligible
 }

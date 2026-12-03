@@ -57,7 +57,7 @@ func TestVertexTraceRecordsServedTierPerCall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	route := vertexRouterTestRoute(modelrouter.ProtocolGoogleGenAI, "gemini-2.5-flash")
+	route := vertexRouterTestRoute(modelrouter.ProtocolGoogleGenAI, "gemini-3.8-flash")
 	adapters, err := NewGoogleGenAIAdapterRegistry(GoogleGenAIRegistration{Provider: route.Selection.Provider, Adapter: adapter})
 	if err != nil {
 		t.Fatal(err)
@@ -191,7 +191,7 @@ func TestWithVertexFlexRejectsBedrock(t *testing.T) {
 func TestVertexBackendFlexSelectsGlobalBinding(t *testing.T) {
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", fakeGoogleCredentials(t))
 
-	route := vertexRouterTestRoute(modelrouter.ProtocolGoogleGenAI, "gemini-2.5-flash")
+	route := vertexRouterTestRoute(modelrouter.ProtocolGoogleGenAI, "gemini-3.8-flash")
 	for _, tc := range []struct {
 		name    string
 		options []BackendOption
@@ -240,6 +240,9 @@ func TestVertexFlexAdapterRefusesGemini4(t *testing.T) {
 		wantFlexHeader  string
 	}{
 		{name: "flex binds gemini 3", flex: true, logicalModel: "gemini-3.8-flash", providerModelID: "gemini-3.8-flash", wantFlexHeader: "flex"},
+		{name: "flex binds an alias whose provider id it serves", flex: true, logicalModel: "gemini-fast", providerModelID: "publishers/google/models/gemini-3.8-flash", wantFlexHeader: "flex"},
+		{name: "flex refuses a gemini 3 model it does not list", flex: true, logicalModel: "gemini-3.8-pro", providerModelID: "gemini-3.8-pro", wantErr: true},
+		{name: "flex refuses gemini 2.5", flex: true, logicalModel: "gemini-2.5-flash", providerModelID: "gemini-2.5-flash", wantErr: true},
 		{name: "flex refuses gemini 4 neon", flex: true, logicalModel: "gemini-4-neon", providerModelID: "gemini-4-neon", wantErr: true},
 		{name: "flex refuses gemini 4 hydrogen", flex: true, logicalModel: "gemini-4-hydrogen", providerModelID: "gemini-4-hydrogen", wantErr: true},
 		{name: "flex refuses gemini 4 argon", flex: true, logicalModel: "gemini-4-argon", providerModelID: "gemini-4-argon", wantErr: true},
@@ -302,9 +305,15 @@ func TestVertexFlexAdapterRefusesGemini4(t *testing.T) {
 func TestVertexBackendFlexRefusesGemini4Target(t *testing.T) {
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", fakeGoogleCredentials(t))
 
+	alias := routedTestRoute(
+		modelrouter.Selection{Provider: modelrouter.ProviderVertexAI, LogicalModel: "gemini-fast"},
+		modelrouter.ProtocolGoogleGenAI,
+		"publishers/google/models/gemini-3.8-flash",
+	)
 	routes := []modelrouter.Route{
 		vertexRouterTestRoute(modelrouter.ProtocolGoogleGenAI, "gemini-3.8-flash"),
 		vertexRouterTestRoute(modelrouter.ProtocolGoogleGenAI, "gemini-4-neon"),
+		alias,
 	}
 	for _, tc := range []struct {
 		name    string
@@ -313,6 +322,7 @@ func TestVertexBackendFlexRefusesGemini4Target(t *testing.T) {
 		wantErr bool
 	}{
 		{name: "flex constructs gemini 3", model: "gemini-3.8-flash", options: []BackendOption{WithVertexFlex()}},
+		{name: "flex constructs an alias whose provider id it serves", model: "gemini-fast", options: []BackendOption{WithVertexFlex()}},
 		{name: "flex refuses gemini 4", model: "gemini-4-neon", options: []BackendOption{WithVertexFlex()}, wantErr: true},
 		{name: "standard constructs gemini 4", model: "gemini-4-neon"},
 	} {
