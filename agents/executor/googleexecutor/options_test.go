@@ -24,6 +24,7 @@ func TestWithAttribution(t *testing.T) {
 		System:       "test.system",
 		LogicalModel: "test-model",
 		Protocol:     "test-protocol",
+		Serving:      agenttrace.ServingContext{Location: "global", ServiceTier: "flex", InferenceMode: "flex"},
 	}
 	e := &executor[*testBindable, *testResponse]{}
 	if err := WithAttribution[*testBindable, *testResponse](want)(e); err != nil {
@@ -31,6 +32,9 @@ func TestWithAttribution(t *testing.T) {
 	}
 	if e.attribution != want {
 		t.Errorf("attribution = %#v, want %#v", e.attribution, want)
+	}
+	if got, want := e.servingAttribution(false).Serving, (agenttrace.ServingContext{Location: "global"}); got != want {
+		t.Errorf("serving context before response = %+v, want %+v", got, want)
 	}
 
 	invalid := want

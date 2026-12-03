@@ -736,7 +736,7 @@ func (e *executor[Request, Response]) runConversation(
 	// callModel sends req as llmTurn's model call, so the turn's span covers
 	// the call, and records the response's token counts and the answering
 	// attempt's latency on the turn.
-	callModel := func(llmTurn *agenttrace.LLMTurn[Response], req *modelRequest) (*genai.GenerateContentResponse, error) {
+	callModel := func(llmTurn *agenttrace.LLMTurn[Response], serving agenttrace.ServingContext, req *modelRequest) (*genai.GenerateContentResponse, error) {
 		// Per-turn retry config wires transient API errors that the retry
 		// recovers from into the turn's Errors list. Without this, retries
 		// that eventually succeed leave no trace of the transients in BQ.
@@ -767,6 +767,10 @@ func (e *executor[Request, Response]) runConversation(
 
 		var cacheReadTokens int64
 		if response.UsageMetadata != nil {
+			serving.ServiceTier, serving.InferenceMode = servedTierAndMode(response.UsageMetadata.TrafficType)
+			if err := llmTurn.RecordServingContext(serving); err != nil {
+				clog.WarnContext(ctx, "Failed to record serving context", "error", err)
+			}
 			inputTokens, outputTokens := inputOutputTokenCounts(response.UsageMetadata)
 			llmTurn.RecordTokens(inputTokens, outputTokens)
 			llmTurn.RecordReasoningTokens(int64(response.UsageMetadata.ThoughtsTokenCount))
@@ -793,7 +797,8 @@ func (e *executor[Request, Response]) runConversation(
 	// runs the requested tools, or returns the request the next turn sends.
 	executeTurn := func(turn int, req *modelRequest) (_ Response, _ *modelRequest, _ bool, err error) {
 		var zero Response
-		llmTurn := trace.BeginTurnWithAttribution(turn, e.model, e.servingAttribution(usedCache))
+		attribution := e.servingAttribution(usedCache)
+		llmTurn := trace.BeginTurnWithAttribution(turn, e.model, attribution)
 		defer func() {
 			// A suspension is an intentional halt, not a failure, so it does
 			// not fail the turn.
@@ -801,7 +806,7 @@ func (e *executor[Request, Response]) runConversation(
 			llmTurn.End()
 		}()
 
-		response, err := callModel(llmTurn, req)
+		response, err := callModel(llmTurn, attribution.Serving, req)
 		if err != nil {
 			return zero, nil, true, err
 		}
@@ -1186,8 +1191,9 @@ func (e *executor[Request, Response]) runConversation(
 	// for cost analysis (DEV-1140), so leaving them off would undercount
 	// maxTurns-exhausted runs.
 	lastTurn := startTurn + budget
-	llmTurn := trace.BeginTurnWithAttribution(lastTurn, e.model, e.servingAttribution(usedCache))
-	if _, err := callModel(llmTurn, req); err != nil {
+	attribution := e.servingAttribution(usedCache)
+	llmTurn := trace.BeginTurnWithAttribution(lastTurn, e.model, attribution)
+	if _, err := callModel(llmTurn, attribution.Serving, req); err != nil {
 		llmTurn.Fail(err)
 		llmTurn.End()
 		return resp, err
@@ -1212,11 +1218,24 @@ type modelRequest struct {
 // cached content to its model requests.
 func (e *executor[Request, Response]) servingAttribution(usedCache bool) agenttrace.Attribution {
 	attribution := e.attribution
+	attribution.Serving.ServiceTier = ""
+	attribution.Serving.InferenceMode = ""
 	if usedCache && e.cacheControl {
 		ttl := int64(e.cacheTTL / time.Second)
 		attribution.Serving.CacheTTLSeconds = &ttl
 	}
 	return attribution
+}
+
+func servedTierAndMode(traffic genai.TrafficType) (tier, mode string) {
+	switch traffic {
+	case genai.TrafficTypeOnDemandFlex:
+		return string(genai.ServiceTierFlex), "flex"
+	case genai.TrafficTypeOnDemand:
+		return string(genai.ServiceTierStandard), "on_demand"
+	default:
+		return "", ""
+	}
 }
 
 func (e *executor[Request, Response]) generationConfig() *genai.GenerateContentConfig {

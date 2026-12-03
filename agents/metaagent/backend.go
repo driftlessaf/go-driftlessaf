@@ -21,19 +21,43 @@ import (
 type BackendOption func(*backendOptions)
 
 type backendOptions struct {
-	systemOne  SystemOneAdapter
-	vertexFlex bool
-	err        error
+	systemOne   SystemOneAdapter
+	serviceTier ServiceTier
+	vertexFlex  bool
+	err         error
+}
+
+// WithServiceTier makes a backend serve every target it resolves on tier.
+// Resolving a target whose provider, protocol, and model the tier does not
+// serve fails with ErrUnsupportedServiceTier, so a misconfigured target fails
+// at startup rather than silently running on another tier. The router a tier
+// backend returns resolves only the routes its tier serves. Standard serves
+// every route. Flex serves Vertex AI on the Google Gen AI protocol for the
+// provider model IDs Google lists as supporting Flex PayGo, such as
+// gemini-3.8-flash; it calls the global endpoint whatever region the target
+// names, bills less than standard, and responds more slowly and throttles more
+// often, so callers must tolerate latency of minutes. No other tier serves a
+// route. Register a backend for each tier under its own name, and select it
+// with TargetConfig.Backend.
+func WithServiceTier(tier ServiceTier) BackendOption {
+	return func(options *backendOptions) {
+		if err := tier.Validate(); err != nil {
+			options.err = err
+			return
+		}
+		options.serviceTier = tier
+	}
 }
 
 // WithVertexFlex makes a Vertex backend request Vertex AI Flex PayGo for its
-// Google Gen AI (Gemini) routes. Flex bills less than Standard PayGo but
-// responds more slowly and throttles more often, so callers must tolerate
-// latency of minutes. Flex serves only the global endpoint: Gemini routes use
-// it whatever region the target names, and the other protocols keep the
-// target's region and run as before. Without this option every call is
-// unchanged. Other backends reject it. Flex does not serve Gemini 4 models, so
-// constructing an agent for one on a Flex backend fails with ErrInvalidBinding.
+// Google Gen AI (Gemini) routes. Unlike WithServiceTier(ServiceTierFlex), the
+// other protocols keep the target's region and run on standard. Flex serves
+// only the global endpoint: Gemini routes use it whatever region the target
+// names. Without this option every call is unchanged. Other backends reject
+// it, as does combining it with WithServiceTier. Constructing an agent for a
+// Gemini route whose provider model ID Flex does not serve, such as a Gemini 4
+// model, fails with ErrInvalidBinding. Prefer WithServiceTier, which rejects
+// such a target when it is resolved.
 func WithVertexFlex() BackendOption {
 	return func(options *backendOptions) { options.vertexFlex = true }
 }
@@ -59,6 +83,9 @@ func configuredBackendOptions(options []BackendOption) backendOptions {
 		}
 		option(&configured)
 	}
+	if configured.vertexFlex && configured.serviceTier != "" {
+		configured.err = errors.New("vertex flex and a service tier are exclusive")
+	}
 	return configured
 }
 
@@ -68,10 +95,11 @@ func configuredBackendOptions(options []BackendOption) backendOptions {
 // Its zero value is invalid. Names default to the provider name; distinct names
 // isolate accounts. Factories capture configuration, never route selection.
 type Backend struct {
-	name     string
-	provider modelrouter.Provider
-	region   func(string) string
-	build    func(string, []modelrouter.Route) (*Router, error)
+	name        string
+	provider    modelrouter.Provider
+	serviceTier ServiceTier
+	region      func(string) string
+	build       func(string, []modelrouter.Route) (*Router, error)
 }
 
 // VertexBackend captures one Vertex project. Every target must supply a region.
@@ -79,13 +107,14 @@ type Backend struct {
 func VertexBackend(name string, cfg VertexConfig, options ...BackendOption) Backend {
 	configured := configuredBackendOptions(options)
 	return Backend{
-		name: name, provider: modelrouter.ProviderVertexAI,
+		name: name, provider: modelrouter.ProviderVertexAI, serviceTier: configured.serviceTier,
 		region: func(region string) string { return region },
 		build: func(region string, routes []modelrouter.Route) (*Router, error) {
 			if configured.err != nil {
 				return nil, configured.err
 			}
-			return newVertexRouter(cfg.ProjectID, region, configured.systemOne, configured.vertexFlex, routes...)
+			flex := configured.vertexFlex || configured.serviceTier == ServiceTierFlex
+			return newVertexRouter(cfg.ProjectID, region, configured.systemOne, flex, routes...)
 		},
 	}
 }
@@ -95,7 +124,7 @@ func VertexBackend(name string, cfg VertexConfig, options ...BackendOption) Back
 func BedrockBackend(name string, cfg awsauth.Config, options ...BackendOption) Backend {
 	configured := configuredBackendOptions(options)
 	return Backend{
-		name: name, provider: modelrouter.ProviderAWSBedrock,
+		name: name, provider: modelrouter.ProviderAWSBedrock, serviceTier: configured.serviceTier,
 		region: func(region string) string { return cmp.Or(region, cfg.Region) },
 		build: func(region string, routes []modelrouter.Route) (*Router, error) {
 			if configured.err != nil {
