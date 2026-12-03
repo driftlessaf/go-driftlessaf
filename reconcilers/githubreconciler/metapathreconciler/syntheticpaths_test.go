@@ -179,7 +179,7 @@ func hermeticGit(t *testing.T) {
 
 // initDefaultBranchRepo creates a repository whose main branch holds
 // mod/go.mod and redirects clonemanager leases to it for the test's duration.
-func initDefaultBranchRepo(t *testing.T) {
+func initDefaultBranchRepo(t *testing.T) *gogit.Repository {
 	t.Helper()
 	hermeticGit(t)
 	dir := t.TempDir()
@@ -209,6 +209,7 @@ func initDefaultBranchRepo(t *testing.T) {
 		t.Fatalf("Commit: %v", err)
 	}
 	t.Cleanup(clonemanager.SetRepoURLForTesting(func(*githubreconciler.Resource) string { return dir }))
+	return repo
 }
 
 func newTestCloneMeta(t *testing.T) *clonemanager.Meta {

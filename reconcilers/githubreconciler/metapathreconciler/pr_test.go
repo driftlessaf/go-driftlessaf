@@ -257,6 +257,8 @@ func TestAckOwnedPRComments(t *testing.T) {
 // request in o/r, and counts the ownership queries.
 type fakeGitHub struct {
 	pr               *github.PullRequest
+	diff             string
+	checkOutputs     []*github.CheckRunOutput
 	viewerDidAuthor  bool
 	ownershipQueries int
 	unexpected       []string
@@ -265,6 +267,9 @@ type fakeGitHub struct {
 func (f *fakeGitHub) RoundTrip(req *http.Request) (*http.Response, error) {
 	switch {
 	case req.Method == http.MethodGet && req.URL.Path == "/repos/o/r/pulls/7":
+		if strings.Contains(req.Header.Get("Accept"), "diff") {
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/plain"}}, Body: io.NopCloser(strings.NewReader(f.diff)), Request: req}, nil
+		}
 		return jsonResponse(req, f.pr)
 	case req.Method == http.MethodPost && req.URL.Path == "/graphql":
 		body, err := io.ReadAll(req.Body)
@@ -281,6 +286,22 @@ func (f *fakeGitHub) RoundTrip(req *http.Request) (*http.Response, error) {
 	case req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/check-runs"):
 		return jsonResponse(req, map[string]any{"total_count": 0, "check_runs": []any{}})
 	case req.Method == http.MethodPost && req.URL.Path == "/repos/o/r/check-runs":
+		body, err := io.ReadAll(io.LimitReader(req.Body, 2<<20))
+		if err != nil {
+			return nil, err
+		}
+		var opts github.CreateCheckRunOptions
+		if err := json.Unmarshal(body, &opts); err != nil {
+			return nil, err
+		}
+		f.checkOutputs = append(f.checkOutputs, opts.Output)
+		if len(opts.Output.GetSummary()) > 65_535 {
+			response, err := jsonResponse(req, map[string]string{"message": "Only 65535 characters are allowed"})
+			if response != nil {
+				response.StatusCode = http.StatusUnprocessableEntity
+			}
+			return response, err
+		}
 		return jsonResponse(req, map[string]any{"id": 1})
 	}
 	f.unexpected = append(f.unexpected, req.Method+" "+req.URL.Path)

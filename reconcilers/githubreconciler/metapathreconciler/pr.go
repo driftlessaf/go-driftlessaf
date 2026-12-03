@@ -250,10 +250,14 @@ func (r *core) reconcilePullRequest(ctx context.Context, res *githubreconciler.R
 			Conclusion: "success",
 		})
 	}
+	details, err := reviewCheckDetails(r.identity, diagnostics)
+	if err != nil {
+		return fmt.Errorf("prepare review check details: %w", err)
+	}
 	return session.SetActualState(ctx, fmt.Sprintf("Found %d issue(s)", len(diagnostics)), &statusmanager.Status[CheckDetails]{
 		Status:     "completed",
 		Conclusion: "failure",
-		Details:    CheckDetails{Diagnostics: diagnostics, Identity: r.identity},
+		Details:    details,
 	})
 }
 
