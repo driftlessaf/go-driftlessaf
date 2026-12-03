@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 )
 
@@ -147,6 +148,26 @@ func NeutralizeUntrustedMarkers(content string) string {
 		}
 	}
 	return strings.Join(lines, "\n")
+}
+
+// fenceNonceToken is what NormalizeFenceNonces puts in place of each nonce.
+const fenceNonceToken = "NONCE"
+
+// fenceMarker matches a BEGIN or END marker as fenceUntrustedFrom writes it,
+// wherever it sits in a line: a template can put text before a fence, and an
+// encoder binding can carry one inside a quoted string.
+var fenceMarker = regexp.MustCompile("(" + regexp.QuoteMeta(rawFenceBeginPrefix) + "|" + regexp.QuoteMeta(rawFenceEndPrefix) +
+	fmt.Sprintf(`) \[[0-9a-f]{%d}\] -----`, 2*rawFenceNonceBytes))
+
+// NormalizeFenceNonces replaces the nonce in every fence marker in s with
+// "NONCE", so that two builds of a prompt with fenced content
+// compare equal. It is for golden tests; a prompt sent to a model must keep
+// its nonces.
+//
+// Fenced content never matches, because [NeutralizeUntrustedMarkers] has
+// already rewritten any marker shape in it.
+func NormalizeFenceNonces(s string) string {
+	return fenceMarker.ReplaceAllString(s, "$1 ["+fenceNonceToken+"] -----")
 }
 
 // BindRawFenced binds a runtime string to a placeholder verbatim, wrapped in

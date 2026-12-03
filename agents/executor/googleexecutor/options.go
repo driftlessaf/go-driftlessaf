@@ -28,9 +28,7 @@ type Option[Request promptbuilder.Bindable, Response any] func(*executor[Request
 // WithAttribution sets explicit route attribution for metrics, turn spans,
 // and serialized trace turns. It is provider-extensible: callers supply the
 // canonical and legacy provider names directly, without registering them in
-// this executor. All fields are required. The executor ignores the supplied
-// Serving.ServiceTier and Serving.InferenceMode: each turn records the tier
-// the response reports, or none when the response reports no known tier.
+// this executor. All fields are required.
 func WithAttribution[Request promptbuilder.Bindable, Response any](attribution agenttrace.Attribution) Option[Request, Response] {
 	return func(e *executor[Request, Response]) error {
 		if err := attribution.Validate(); err != nil {

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path"
 	"strings"
 	"time"
 
@@ -113,6 +114,12 @@ func newVertexGoogleGenAIAdapterWithRequestTimeout(projectID, region string, req
 // vertexFlexRegion is the only location that serves Flex PayGo.
 const vertexFlexRegion = "global"
 
+// vertexFlexUnservedPrefixes lists the Gemini model id prefixes that Flex
+// PayGo does not serve. Flex PayGo serves only select Gemini 3.x and earlier
+// models.
+// See: https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/flex-paygo
+var vertexFlexUnservedPrefixes = []string{"gemini-4"}
+
 // newVertexFlexGoogleGenAIAdapter constructs a Vertex AI adapter for the Google
 // Gen AI protocol that requests Flex PayGo on every call. Flex serves only the
 // global endpoint, so the adapter ignores the target's region. The
@@ -145,11 +152,16 @@ func newVertexFlexGoogleGenAIAdapter(projectID string, newClient vertexGoogleGen
 }
 
 // checkVertexFlexServes returns an error when Flex PayGo does not serve the
-// plan's provider model ID.
+// plan's model. It checks the logical model and the last path segment of the
+// provider model ID, which can carry a "publishers/google/models/" prefix.
 func checkVertexFlexServes(plan modelrouter.Plan) error {
-	if !vertexFlexServes(plan) {
-		return fmt.Errorf("%w: Vertex AI Flex PayGo does not serve model %q (logical model %q); bind it on a Vertex backend without Flex",
-			ErrInvalidBinding, plan.ProviderModelID(), plan.LogicalModel())
+	for _, id := range []string{plan.LogicalModel(), path.Base(plan.ProviderModelID())} {
+		lower := strings.ToLower(id)
+		for _, prefix := range vertexFlexUnservedPrefixes {
+			if strings.HasPrefix(lower, prefix) {
+				return fmt.Errorf("%w: Vertex AI Flex PayGo does not serve model %q; bind it on a Vertex backend without WithVertexFlex", ErrInvalidBinding, id)
+			}
+		}
 	}
 	return nil
 }
