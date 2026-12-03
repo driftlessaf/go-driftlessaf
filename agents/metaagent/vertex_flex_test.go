@@ -8,12 +8,92 @@ package metaagent
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
 
+	"chainguard.dev/driftlessaf/agents/agenttrace"
 	"chainguard.dev/driftlessaf/agents/awsauth"
+	"chainguard.dev/driftlessaf/agents/executor"
 	"chainguard.dev/driftlessaf/agents/modelrouter"
+	"chainguard.dev/driftlessaf/agents/toolcall"
+	"github.com/google/go-cmp/cmp"
 	"google.golang.org/genai"
 )
+
+func TestVertexTraceRecordsServedTierPerCall(t *testing.T) {
+	t.Parallel()
+	calls := []struct{ usage, tier, mode string }{
+		{`,"usageMetadata":{"trafficType":"ON_DEMAND_FLEX"}`, "flex", "flex"},
+		{`,"usageMetadata":{"trafficType":"FUTURE_TRAFFIC_TYPE"}`, "", ""},
+		{"", "", ""},
+		{`,"usageMetadata":{"trafficType":"ON_DEMAND"}`, "standard", "on_demand"},
+	}
+	next := 0
+	transport := roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		var body string
+		switch {
+		case strings.Contains(req.URL.Path, "/cachedContents"):
+			body = `{"name":"projects/test-project/locations/global/cachedContents/c","expireTime":"2099-01-01T00:00:00Z"}`
+		case strings.HasSuffix(req.URL.Path, ":generateContent") && next < len(calls):
+			body = fmt.Sprintf(`{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"lookup","args":{"reasoning":"check"}}}]}}]%s}`, calls[next].usage)
+			next++
+		default:
+			return nil, fmt.Errorf("unexpected request to %s", req.URL.Path)
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(body)),
+			Request:    req,
+		}, nil
+	})
+	adapter, err := newVertexFlexGoogleGenAIAdapter("test-project", func(ctx context.Context, config *genai.ClientConfig) (*genai.Client, error) {
+		config.HTTPClient = &http.Client{Transport: transport}
+		return genai.NewClient(ctx, config)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	route := vertexRouterTestRoute(modelrouter.ProtocolGoogleGenAI, "gemini-2.5-flash")
+	adapters, err := NewGoogleGenAIAdapterRegistry(GoogleGenAIRegistration{Provider: route.Selection.Provider, Adapter: adapter})
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := mustRouter(t, mustRouteRegistry(t, route), AdapterRegistries{GoogleGenAI: adapters})
+	config := routedTestConfig(t)
+	config.Tools = new(bedrockChatTools)
+	config.MaxTurns = len(calls) - 1 // The last response belongs to the turn-limit call.
+	agent, err := NewRouted[*testRequest](t.Context(), router, route.Selection, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracer := new(basetenRecordingTracer)
+	ctx := agenttrace.WithTracer[*basetenTestResponse](t.Context(), tracer)
+	if _, err := agent.Execute(ctx, &testRequest{}, toolcall.EmptyTools{}); !errors.Is(err, executor.ErrMaxTurns) {
+		t.Fatalf("Execute: got %v, want ErrMaxTurns", err)
+	}
+	if len(tracer.traces) != 1 {
+		t.Fatalf("trace count: got %d, want 1", len(tracer.traces))
+	}
+	turns := tracer.traces[0].Turns
+	if len(turns) != len(calls) {
+		t.Fatalf("turn count: got %d, want %d", len(turns), len(calls))
+	}
+	for i, turn := range turns {
+		if turn.ServiceTier != calls[i].tier || turn.InferenceMode != calls[i].mode {
+			t.Errorf("turn %d tier/mode: got %q/%q, want %q/%q", i, turn.ServiceTier, turn.InferenceMode, calls[i].tier, calls[i].mode)
+		}
+		if turn.ServingLocation != "global" {
+			t.Errorf("turn %d location: got %q, want global", i, turn.ServingLocation)
+		}
+		if diff := cmp.Diff(new(int64(1800)), turn.CacheTTLSeconds); diff != "" {
+			t.Errorf("turn %d cache TTL (-want +got):\n%s", i, diff)
+		}
+	}
+}
 
 func TestVertexGoogleGenAIFlexAdapter(t *testing.T) {
 	t.Parallel()
