@@ -23,8 +23,8 @@ const (
 	// BackendGemini covers ids with the "gemini-" prefix, served by the
 	// Google Generative AI API.
 	BackendGemini Backend = "gemini"
-	// BackendOpenAICompat covers "gpt-*" and "publisher/model" ids, served by an
-	// OpenAI-compatible endpoint.
+	// BackendOpenAICompat covers "gpt-*", "ergo-*" and "publisher/model" ids,
+	// served by an OpenAI-compatible endpoint.
 	BackendOpenAICompat Backend = "openai-compat"
 	// BackendSystemOne covers Jev ids and Hopper: models that answer typed
 	// questions with calibrated probabilities
@@ -193,6 +193,21 @@ var contextWindows = map[string]int64{
 	"gemini-4-hydrogen":               1_048_576,
 	"gemini-4-neon":                   1_048_576,
 	"gemini-4-neon-cyber-permissive":  1_048_576,
+	// The window that AWS's model card documents for Amazon Ergo 1.0 on
+	// Bedrock.
+	// See: https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html
+	"ergo-1.0": 1_000_000,
+}
+
+// maxOutputTokens maps exact ids to verified output-token limits. Like
+// contextWindows, its keys are exact ids, not prefixes, and an unlisted id
+// reports 0, which means unknown. Gemini 4 ids take their limit from the
+// family instead.
+var maxOutputTokens = map[string]int64{
+	// The limit that AWS's model card documents for Amazon Ergo 1.0 on
+	// Bedrock.
+	// See: https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html
+	"ergo-1.0": 131_072,
 }
 
 var samplingParamsRemovedPrefixes = []string{
@@ -294,7 +309,10 @@ func Resolve(id string) Info {
 		// System One has no effort, sampling, or thinking surface: the request
 		// is state plus typed questions, so Info carries only the backend.
 		return Info{Backend: BackendSystemOne}
-	case strings.HasPrefix(lower, "gpt-"), strings.Contains(id, "/"):
+	case strings.HasPrefix(lower, "gpt-"), strings.HasPrefix(lower, "ergo-"), strings.Contains(id, "/"):
+		// Amazon's Ergo models take the OpenAI-compatible request surface on
+		// Bedrock, through the Responses and Chat Completions APIs.
+		//
 		// Chat Completions maps xhigh/max to "high". Responses sends the
 		// level unchanged, and a model can reject some levels, so a
 		// Responses route must declare only the levels its model accepts.
@@ -306,6 +324,8 @@ func Resolve(id string) Info {
 			Backend:           BackendOpenAICompat,
 			Efforts:           slices.Clone(efforts),
 			SamplingParams:    true,
+			ContextWindow:     contextWindows[lower],
+			MaxOutputTokens:   maxOutputTokens[lower],
 			ExplicitRouteOnly: hasAnyPrefix(lower, explicitRouteOnlyPrefixes),
 		}
 	default:

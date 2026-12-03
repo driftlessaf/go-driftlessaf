@@ -103,6 +103,11 @@ func TestResolve(t *testing.T) {
 	}
 	openAICompatExplicitRoute := openAICompat
 	openAICompatExplicitRoute.ExplicitRouteOnly = true
+	// Ergo 1.0 is an OpenAI-compatible id with a documented window and
+	// output-token limit.
+	ergo10 := openAICompat
+	ergo10.ContextWindow = 1_000_000
+	ergo10.MaxOutputTokens = 131_072
 	systemOne := model.Info{Backend: model.BackendSystemOne}
 
 	tests := []struct {
@@ -143,6 +148,16 @@ func TestResolve(t *testing.T) {
 		{"gpt-5", openAICompat},
 		{"gpt-5.6-terra", openAICompat},
 		{"GPT-5.6-TERRA", openAICompat},
+		// Amazon's Ergo ids take the OpenAI-compatible surface. Like the
+		// effort overrides, the window and limit tables match the lower-cased
+		// id, and an Ergo id with no entries reports neither.
+		{"ergo-1.0", ergo10},
+		{"ERGO-1.0", ergo10},
+		{"ergo-1.1", openAICompat},
+		{"ergo-1.0-preview", openAICompat},
+		{"ergo", model.Info{}},
+		{"amazon.ergo-1.0", model.Info{}},
+		{"us.amazon.ergo-1.0", model.Info{}},
 		// xAI ids need an explicit route; the publisher match is
 		// case-insensitive, like the backend routing shapes.
 		{"xai/grok-4.7", openAICompatExplicitRoute},
@@ -272,6 +287,10 @@ func TestInfoSupportsEffort(t *testing.T) {
 		{"gpt-5.5-cyber-preview", effort.XHigh, true},
 		{"gpt-5.5-cyber-preview", effort.Max, false},
 		{"GPT-5.5-CYBER-PREVIEW", effort.Max, false},
+		// Ergo 1.0 takes low through max; the "none" it rejects has no
+		// provider-neutral level.
+		{"ergo-1.0", effort.Low, true},
+		{"ergo-1.0", effort.Max, true},
 	}
 	for _, tt := range tests {
 		t.Run(fmt.Sprintf("%s@%s", tt.id, tt.level), func(t *testing.T) {
@@ -314,6 +333,9 @@ func TestResolveContextWindow(t *testing.T) {
 		{"gemini-4-neon-cyber-permissive", 1_048_576},
 		{"gemini-4-hydrogen", 1_048_576},
 		{"gemini-4-neon-exp", 0},
+		{"ergo-1.0", 1_000_000},
+		{"ergo-1.1", 0},
+		{"gpt-6.2-sol", 0},
 		{"made-up-model-7", 0},
 	}
 	for _, tt := range tests {
@@ -321,6 +343,35 @@ func TestResolveContextWindow(t *testing.T) {
 			t.Parallel()
 			if got := model.Resolve(tt.id).ContextWindow; got != tt.want {
 				t.Errorf("Resolve(%q).ContextWindow: got = %d, want = %d", tt.id, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestResolveMaxOutputTokens pins the output-token limits: the Gemini 4
+// family's by prefix, and only listed ids otherwise, so a neighbouring id and
+// an unknown id report 0.
+func TestResolveMaxOutputTokens(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		id   string
+		want int64
+	}{
+		{"ergo-1.0", 131_072},
+		{"ergo-1.1", 0},
+		{"gemini-4-neon", 1_048_576},
+		{"gemini-4-carbon", 1_048_576},
+		{"gemini-3.8-flash", 0},
+		{"gpt-6.2-sol", 0},
+		{"claude-opus-5-5", 0},
+		{"made-up-model-7", 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.id, func(t *testing.T) {
+			t.Parallel()
+			if got := model.Resolve(tt.id).MaxOutputTokens; got != tt.want {
+				t.Errorf("Resolve(%q).MaxOutputTokens: got = %d, want = %d", tt.id, got, tt.want)
 			}
 		})
 	}
@@ -401,6 +452,7 @@ func TestResolvePromptProfile(t *testing.T) {
 		{"gemini-3.8-flash", model.PromptProfileNone},
 		{"gemini-2.5-pro", model.PromptProfileNone},
 		{"gpt-5.6-terra", model.PromptProfileNone},
+		{"ergo-1.0", model.PromptProfileNone},
 		{"xai/grok-4.7", model.PromptProfileNone},
 		{"jev-latest", model.PromptProfileNone},
 		{"", model.PromptProfileNone},
@@ -435,6 +487,7 @@ func TestCanonicalID(t *testing.T) {
 		{"anthropic.embed-1", "anthropic.embed-1"},
 		{"gemini-4-neon", "gemini-4-neon"},
 		{"gpt-5.6-terra", "gpt-5.6-terra"},
+		{"ergo-1.0", "ergo-1.0"},
 		{"meta/llama-3.3-70b-instruct-maas", "meta/llama-3.3-70b-instruct-maas"},
 		{"", ""},
 	}

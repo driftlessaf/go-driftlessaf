@@ -7,10 +7,40 @@ package modelrouter_test
 
 import (
 	"errors"
+	"slices"
 	"testing"
 
+	"chainguard.dev/driftlessaf/agents/effort"
 	"chainguard.dev/driftlessaf/agents/modelrouter"
 )
+
+// TestErgoBedrockRoutes checks that Amazon's Ergo 1.0 on Bedrock plans on
+// both OpenAI-compatible protocols and keeps the efforts its route declares.
+func TestErgoBedrockRoutes(t *testing.T) {
+	t.Parallel()
+	for _, protocol := range []modelrouter.Protocol{modelrouter.ProtocolOpenAIResponses, modelrouter.ProtocolOpenAIChatCompletions} {
+		t.Run(string(protocol), func(t *testing.T) {
+			t.Parallel()
+			route := newRoute(modelrouter.ProviderAWSBedrock, "ergo-1.0", protocol, "us.amazon.ergo-1.0")
+			route.Capabilities = modelrouter.Capabilities{Efforts: []effort.Level{effort.Medium}, ToolCalling: true, TerminalSubmission: true, MaximumOutputTokens: true}
+			r, err := modelrouter.NewRegistry(route)
+			if err != nil {
+				t.Fatalf("NewRegistry() = %v", err)
+			}
+			plan, err := r.Resolve(route.Selection)
+			if err != nil {
+				t.Fatalf("Resolve() = %v", err)
+			}
+			if got, want := plan.Capabilities().Efforts, []effort.Level{effort.Medium}; !slices.Equal(got, want) {
+				t.Errorf("efforts: got = %v, want = %v", got, want)
+			}
+		})
+	}
+	route := newRoute(modelrouter.ProviderAWSBedrock, "ergo-1.0", modelrouter.ProtocolAnthropicMessages, "us.amazon.ergo-1.0")
+	if _, err := modelrouter.NewRegistry(route); !errors.Is(err, modelrouter.ErrInvalidRoute) {
+		t.Errorf("NewRegistry() of an Anthropic Messages route: got = %v, want ErrInvalidRoute", err)
+	}
+}
 
 func TestNativeResponsesRouteCapabilities(t *testing.T) {
 	t.Parallel()

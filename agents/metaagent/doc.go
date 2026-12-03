@@ -33,7 +33,8 @@ SPDX-License-Identifier: Apache-2.0
 // credentials and SDK clients stay captured by adapters outside the Plan.
 // NewBedrockOpenAIChatCompletionsAdapter binds Chat Completions to the regional
 // Bedrock Runtime endpoint through the shared SigV4 transport. Bare "gpt-*"
-// logical IDs require an explicit route; New does not infer a provider for them.
+// and "ergo-*" logical IDs require an explicit route; New does not infer a
+// provider for them.
 // NewBedrockRuntimeAnthropicMessagesAdapter binds Anthropic Messages through
 // the same Runtime transport. NewBedrockAnthropicMessagesAdapter continues to
 // use Mantle; choosing Runtime requires explicitly registering the new adapter.

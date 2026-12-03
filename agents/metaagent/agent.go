@@ -54,8 +54,8 @@ func New[Req promptbuilder.Bindable, Resp, CB any](
 	case model.BackendClaude:
 		return newClaudeAgent[Req, Resp, CB](ctx, projectID, region, modelName, config)
 	case model.BackendOpenAICompat:
-		// Bare GPT logical IDs require an explicit route, not an implicit
-		// Vertex AI endpoint in this compatibility constructor.
+		// Bare GPT and Ergo logical IDs require an explicit route, not an
+		// implicit Vertex AI endpoint in this compatibility constructor.
 		if !strings.Contains(modelName, "/") {
 			break
 		}

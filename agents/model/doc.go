@@ -14,7 +14,8 @@ SPDX-License-Identifier: Apache-2.0
 // applies. Gemini 4 ids also report the parameters that generation rejects
 // (thinkingBudget, explicit context caches), its long-decode output limit, and
 // that requests skip thinking summaries by default. Claude ids whose tool inputs must not ask for reasoning report
-// OmitToolReasoning. Jev ids ("jev-") and Hopper resolve to a backend with
+// OmitToolReasoning. Amazon's Ergo ids ("ergo-") route to the
+// OpenAI-compatible backend, like bare GPT ids. Jev ids ("jev-") and Hopper resolve to a backend with
 // no parameter surface at all, since those models take typed questions rather
 // than a conversation.
 //
