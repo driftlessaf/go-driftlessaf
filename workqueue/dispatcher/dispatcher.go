@@ -119,10 +119,33 @@ func HandleAsync(ctx context.Context, wq workqueue.Interface, concurrency, batch
 // enumerates its own in-progress keys rather than undercounting them, and
 // returns how many of them succeeded: a pass whose claims all failed changed
 // nothing, so repeating it would only repeat the failure.
-func handleAsync(ctx context.Context, wq workqueue.Interface, concurrency, batchSize int, f Callback, maxRetry int, opts ...Option) (Future, bool, func() int) {
+func handleAsync(ctx context.Context, wq workqueue.Interface, concurrency, batchSize int, f Callback, maxRetry int, opts ...Option) (future Future, capped bool, settle func() int) {
 	cfg := applyOptions(opts)
 	launched := 0
+	mayMutate := false
 	defer func() { cfg.launched(launched) }()
+	if cfg.gate != nil {
+		var uncertain func() error
+		ctx, uncertain = workqueue.TrackMutationErrors(ctx)
+		complete, err := cfg.gate(ctx)
+		if err != nil {
+			return func() error { return err }, false, func() int { return 0 }
+		}
+		if complete == nil {
+			return func() error { return nil }, false, func() int { return 0 }
+		}
+		defer func() {
+			join := future
+			future = sync.OnceValue(func() error {
+				err := join()
+				outcome := uncertain()
+				if mayMutate {
+					outcome = errors.Join(err, outcome)
+				}
+				return errors.Join(err, complete(outcome))
+			})
+		}()
+	}
 	identity := wq.Identity()
 	if cfg.ownerConcurrency > 0 && identity == "" {
 		return func() error { return fmt.Errorf("owner concurrency requires a non-empty queue identity") }, false, func() int { return 0 }
@@ -149,6 +172,9 @@ func handleAsync(ctx context.Context, wq workqueue.Interface, concurrency, batch
 	if err != nil {
 		return func() error { return fmt.Errorf("enumerate() = %w", err) }, false, func() int { return 0 }
 	}
+	// Validation and enumeration are read-only. Only the orphan sweep and
+	// claims below can leave uncertain queue mutations after a failed pass.
+	mayMutate = true
 
 	if batchSize <= 0 || batchSize > concurrency {
 		batchSize = concurrency
@@ -285,6 +311,7 @@ func handleAsync(ctx context.Context, wq workqueue.Interface, concurrency, batch
 			}
 			claims.Done()
 			if err != nil {
+				workqueue.ReportMutationError(ctx, err)
 				clog.DebugContextf(ctx, "Failed to start key %q: %v", key.Name(), err)
 				cfg.settled(false)
 				return nil
@@ -340,6 +367,7 @@ func handleAsync(ctx context.Context, wq workqueue.Interface, concurrency, batch
 
 					if err := wq.Queue(cleanupCtx, qk.Key, opts); err != nil {
 						// Fail the operation - current key will be retried
+						workqueue.ReportMutationError(cleanupCtx, err)
 						clog.WarnContextf(ctx, "Failed to queue key %q: %v", qk.Key, err)
 						if requeueErr := oip.Requeue(cleanupCtx); requeueErr != nil {
 							return fmt.Errorf("requeue(after queue failure) = %w", requeueErr)
@@ -498,7 +526,7 @@ func handleAsync(ctx context.Context, wq workqueue.Interface, concurrency, batch
 
 	// Return the future to wait on outstanding work, then drain any
 	// in-flight error events so they are not lost on shutdown.
-	future := func() error {
+	future = func() error {
 		err := eg.Wait()
 		cfg.errors.drain()
 		return err

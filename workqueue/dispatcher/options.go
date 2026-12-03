@@ -84,7 +84,23 @@ func (nopErrorEmitter) drain()                             {}
 // Option configures optional dispatcher behavior.
 type Option func(*config)
 
+// PassGate admits a queue pass before it reads or mutates queue state. A nil
+// completion function holds the pass successfully. A permitted pass returns a
+// completion function, called with the queue outcome after its future settles.
+// A failure before queue mutations can begin passes nil to completion;
+// the returned future still reports that failure.
+// Completion errors are returned too. Already admitted passes
+// may finish after a hold. Admission errors prevent all queue access for that pass.
+type PassGate func(context.Context) (complete func(error) error, err error)
+
+// WithPassGate checks gate for each pass, including HTTP follow-up passes and
+// long-mode claim-window polls. A nil gate preserves existing behavior.
+func WithPassGate(gate PassGate) Option {
+	return func(c *config) { c.gate = gate }
+}
+
 type config struct {
+	gate             PassGate
 	errors           errorEmitter
 	shutdown         context.Context
 	backoff          func(attempts int) time.Duration
