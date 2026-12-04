@@ -57,7 +57,7 @@ SPDX-License-Identifier: Apache-2.0
 // # Models
 //
 // Callers pass bare Vertex model IDs ("claude-opus-5-5@default",
-// "gemini-3.8-flash"). The publisher path is added only at the Vertex
+// "gemini-4-hydrogen"). The publisher path is added only at the Vertex
 // boundary, so the prefixed form never reaches model routing.
 //
 // # Correlation

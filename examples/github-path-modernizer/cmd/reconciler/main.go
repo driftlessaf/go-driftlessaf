@@ -26,7 +26,7 @@ import (
 
 type config struct {
 	// Model configuration
-	Model       string `env:"MODEL,default=gemini-3.8-flash"`
+	Model       string `env:"MODEL,default=gemini-4-hydrogen"`
 	ModelRegion string `env:"MODEL_REGION,default=global"` // Gemini 3.x serves only on the global endpoint
 }
 

@@ -29,7 +29,7 @@ are parameterized, allowing different agents to reuse the same core logic:
 	executor, err := googleexecutor.New[*MyRequest, *MyResponse](
 	    client,
 	    promptTemplate,
-	    googleexecutor.WithModel[*MyRequest, *MyResponse]("gemini-3.8-flash"),
+	    googleexecutor.WithModel[*MyRequest, *MyResponse]("gemini-4-hydrogen"),
 	)
 
 # Tool Support
@@ -177,7 +177,7 @@ The executor provides comprehensive error handling:
 	executor, err := googleexecutor.New[*Request, *Response](
 	    client,
 	    tmpl,
-	    googleexecutor.WithModel[*Request, *Response]("gemini-3.8-flash"),
+	    googleexecutor.WithModel[*Request, *Response]("gemini-4-hydrogen"),
 	    googleexecutor.WithResponseMIMEType[*Request, *Response]("application/json"),
 	)
 

@@ -26,7 +26,7 @@ import (
 
 type config struct {
 	// Materializer model configuration
-	MaterializerModel  string `env:"MATERIALIZER_MODEL,default=gemini-3.8-flash"`
+	MaterializerModel  string `env:"MATERIALIZER_MODEL,default=gemini-4-hydrogen"`
 	MaterializerRegion string `env:"MATERIALIZER_REGION,default=global"` // Gemini 3.x serves only on the global endpoint
 }
 

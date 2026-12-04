@@ -16,7 +16,7 @@ SPDX-License-Identifier: Apache-2.0
 //
 // The agent is configured via the AGENT_MODEL env var, supporting both Gemini and
 // Claude models through Vertex AI:
-//   - gemini-3.8-flash (default)
+//   - gemini-4-hydrogen (default)
 //   - claude-sonnet-5-5
 //
 // # Tool Pattern

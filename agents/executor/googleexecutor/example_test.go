@@ -105,11 +105,13 @@ func Example_withOptions() {
 		clog.FatalContextf(ctx, "Failed to create prompt: %v", err)
 	}
 
-	// Create executor with custom options
+	// Create executor with custom options. Gemini 4 models ignore sampling
+	// options such as WithTemperature, so this example uses a model that
+	// honors them.
 	executor, err := googleexecutor.New[*MathRequest, *MathResponse](
 		client,
 		prompt,
-		googleexecutor.WithModel[*MathRequest, *MathResponse]("gemini-3.8-flash"),
+		googleexecutor.WithModel[*MathRequest, *MathResponse]("gemini-3.5-flash-lite"),
 		googleexecutor.WithTemperature[*MathRequest, *MathResponse](0.1),
 		googleexecutor.WithMaxOutputTokens[*MathRequest, *MathResponse](4096),
 		googleexecutor.WithResponseMIMEType[*MathRequest, *MathResponse]("application/json"),
@@ -150,7 +152,7 @@ func Example_withThinking() {
 	executor, err := googleexecutor.New[*MathRequest, *MathResponse](
 		client,
 		prompt,
-		googleexecutor.WithModel[*MathRequest, *MathResponse]("gemini-3.8-flash"),
+		googleexecutor.WithModel[*MathRequest, *MathResponse]("gemini-4-hydrogen"),
 		googleexecutor.WithMaxOutputTokens[*MathRequest, *MathResponse](8192),
 		googleexecutor.WithEffort[*MathRequest, *MathResponse](effort.Medium),
 		googleexecutor.WithResponseMIMEType[*MathRequest, *MathResponse]("application/json"),

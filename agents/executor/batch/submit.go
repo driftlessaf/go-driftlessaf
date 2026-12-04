@@ -96,7 +96,7 @@ func (c *Client) SubmitClaude(ctx context.Context, id, model string, reqs []Clau
 }
 
 // SubmitGemini submits reqs to model (a bare Vertex model ID such as
-// "gemini-3.8-flash") as one batch job under the submission id. It shares
+// "gemini-4-hydrogen") as one batch job under the submission id. It shares
 // [Client.SubmitClaude]'s submission identity contract.
 func (c *Client) SubmitGemini(ctx context.Context, id, model string, reqs []GeminiRequest, opts ...SubmitOption) (Job, error) {
 	if err := submitOptions(opts); err != nil {
