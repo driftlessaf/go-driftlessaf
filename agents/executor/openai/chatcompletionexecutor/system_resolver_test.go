@@ -203,8 +203,9 @@ func TestSystemInstructionsResolveForTheLogicalModel(t *testing.T) {
 		name: "the model the overlay names gets the overlay",
 		opts: []sysOption{
 			chatcompletionexecutor.WithModel[errCapRequest, errCapResponse]("opaque-provider-deployment"),
-			attributedTo(configuredModel),
+			// Before WithAttribution: New resolves after every option has run.
 			chatcompletionexecutor.WithSystemInstructions[errCapRequest, errCapResponse](notes),
+			attributedTo(configuredModel),
 		},
 		want:        []string{"Fixed rules.\nnotes for " + configuredModel},
 		wantVariant: "notes=" + promptbuilder.ModelID(configuredModel).String(),
