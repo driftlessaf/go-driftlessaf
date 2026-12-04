@@ -579,6 +579,82 @@ func (c *Client) ListTeamIssues(ctx context.Context, teamKey string, opts ListTe
 	}
 }
 
+// searchIssuesMaxPages bounds how many pages SearchIssues reads.
+const searchIssuesMaxPages = 50
+
+// SearchIssuesOptions filters SearchIssues.
+type SearchIssuesOptions struct {
+	// TitleContains is required. It matches a substring of the title,
+	// ignoring case.
+	TitleContains string
+}
+
+// SearchIssues returns every issue whose title matches opts, in any team the
+// client can see and any state, archived issues included.
+//
+// Issues in private teams the client cannot access are not returned. Trashed
+// issues come back as archived, and nothing on Issue marks them.
+//
+// Only the title, state, team, project, URL and timestamps are fetched. Use
+// GetIssue for the rest.
+//
+// It returns an error, not a partial list, when more issues match than fit in
+// searchIssuesMaxPages pages.
+func (c *Client) SearchIssues(ctx context.Context, opts SearchIssuesOptions) ([]*Issue, error) {
+	if strings.TrimSpace(opts.TitleContains) == "" {
+		return nil, errors.New("search issues: TitleContains must not be blank")
+	}
+
+	const query = `query($filter: IssueFilter, $after: String) {
+		issues(filter: $filter, first: ` + issuesPageSize + `, after: $after, orderBy: createdAt, includeArchived: true) {
+			nodes {
+				id identifier title updatedAt completedAt url
+				state { name type }
+				team { id key name }
+				project { id name }
+			}
+			pageInfo { hasNextPage endCursor }
+		}
+	}`
+
+	filter := map[string]any{"title": map[string]any{"containsIgnoreCase": opts.TitleContains}}
+
+	var issues []*Issue
+	var after string
+	for range searchIssuesMaxPages {
+		variables := map[string]any{"filter": filter}
+		if after != "" {
+			variables["after"] = after
+		}
+
+		var result struct {
+			Issues struct {
+				Nodes    []*Issue `json:"nodes"`
+				PageInfo struct {
+					HasNextPage bool   `json:"hasNextPage"`
+					EndCursor   string `json:"endCursor"`
+				} `json:"pageInfo"`
+			} `json:"issues"`
+		}
+		if err := c.graphql(ctx, query, variables, &result); err != nil {
+			return nil, fmt.Errorf("search issues: %w", err)
+		}
+
+		issues = append(issues, result.Issues.Nodes...)
+		if !result.Issues.PageInfo.HasNextPage {
+			return issues, nil
+		}
+		if result.Issues.PageInfo.EndCursor == "" {
+			return nil, errors.New("search issues: Linear reported another page but no cursor")
+		}
+		if result.Issues.PageInfo.EndCursor == after {
+			return nil, fmt.Errorf("search issues: Linear returned cursor %q twice", after)
+		}
+		after = result.Issues.PageInfo.EndCursor
+	}
+	return nil, fmt.Errorf("search issues: %q matches more than %d pages", opts.TitleContains, searchIssuesMaxPages)
+}
+
 // CreateComment posts a comment on an issue.
 func (c *Client) CreateComment(ctx context.Context, issueID, body string) error {
 	const mutation = `mutation($issueId: String!, $body: String!) {
@@ -891,6 +967,40 @@ func (c *Client) FindStateIDByType(ctx context.Context, teamID, stateType string
 		return preferredID, nil
 	}
 	return fallbackID, nil
+}
+
+// FindTeamIDByKey returns the UUID of the team with the given key (e.g.
+// "SEC"), ignoring case. It returns an error if no visible team has the key.
+func (c *Client) FindTeamIDByKey(ctx context.Context, key string) (string, error) {
+	if strings.TrimSpace(key) == "" {
+		return "", errors.New("look up team: key must not be blank")
+	}
+
+	const query = `query($filter: TeamFilter) {
+		teams(filter: $filter) {
+			nodes { id key }
+		}
+	}`
+	var result struct {
+		Teams struct {
+			Nodes []struct {
+				ID  string `json:"id"`
+				Key string `json:"key"`
+			} `json:"nodes"`
+		} `json:"teams"`
+	}
+	err := c.graphql(ctx, query, map[string]any{
+		"filter": map[string]any{"key": map[string]any{"eqIgnoreCase": key}},
+	}, &result)
+	if err != nil {
+		return "", fmt.Errorf("look up team %q: %w", key, err)
+	}
+	for _, t := range result.Teams.Nodes {
+		if strings.EqualFold(t.Key, key) {
+			return t.ID, nil
+		}
+	}
+	return "", fmt.Errorf("team %q not found", key)
 }
 
 // DeleteAttachment deletes an attachment by ID.

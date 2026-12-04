@@ -29,6 +29,22 @@ func ExampleClient_ListTeamIssues() {
 	}
 }
 
+// ExampleClient_SearchIssues demonstrates finding an issue by title in any team.
+func ExampleClient_SearchIssues() {
+	client := linearreconciler.NewClientWithAPIKey("lin_api_...")
+
+	issues, err := client.SearchIssues(context.Background(), linearreconciler.SearchIssuesOptions{
+		TitleContains: "(Finding 1234)",
+	})
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	for _, issue := range issues {
+		fmt.Println(issue.Identifier, issue.Team.Key, issue.State.Type)
+	}
+}
+
 // ExampleIssue_HasLabel demonstrates checking whether an issue has a specific label.
 func ExampleIssue_HasLabel() {
 	issue := &linearreconciler.Issue{}
