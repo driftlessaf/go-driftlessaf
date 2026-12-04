@@ -236,6 +236,22 @@ type executor[Request promptbuilder.Bindable, Response any] struct {
 	refusalFallback *RefusalFallback
 	fallback        *servingModel
 
+	// systemResolver is the system instructions WithSystemInstructions set,
+	// and appendedSystemInstructions the prompts WithAppendedSystemInstructions
+	// adds after them. New resolves and joins them into systemInstructions,
+	// and records the variant they resolved to in systemVariant.
+	systemResolver             promptbuilder.Resolver
+	appendedSystemInstructions []*promptbuilder.Prompt
+	systemVariant              promptbuilder.Variant
+
+	// fallbackVariant is the variant systemResolver resolves to for the
+	// refusal fallback's logical model, and fallbackVariantDiffers whether it
+	// differs from systemVariant. A fallback turn still sends the system
+	// prompt resolved for the configured model; Execute warns when the two
+	// differ.
+	fallbackVariant        promptbuilder.Variant
+	fallbackVariantDiffers bool
+
 	// truncatedToolCallRetries bounds how many turns per run cut off at
 	// max_tokens mid tool call are answered with an error tool_result and
 	// retried before the run fails with a *TruncatedToolCallError. Set via
@@ -382,6 +398,9 @@ func NewWithMessages[Request promptbuilder.Bindable, Response any](
 	if e.omitToolReasoning && e.submitTool.NoReasoning != nil {
 		e.submitTool = *e.submitTool.NoReasoning
 	}
+	if err := e.resolveSystemInstructions(); err != nil {
+		return nil, err
+	}
 	e.summarizeThinking = model.Resolve(e.capabilityModelName).OmitToolReasoning
 	if e.thinkingSummaries != nil {
 		e.summarizeThinking = *e.thinkingSummaries
@@ -432,6 +451,46 @@ func vertexLabelOptions(attribution agenttrace.Attribution, labels map[string]st
 		return nil, fmt.Errorf("encoding Vertex AI billing labels: %w", err)
 	}
 	return []option.RequestOption{option.WithHeader("X-Vertex-AI-Labels", base64.StdEncoding.EncodeToString(encoded))}, nil
+}
+
+// resolveSystemInstructions resolves e's system instructions once, against
+// its logical model, and joins the appended prompts onto the result. With a
+// refusal fallback set, it also resolves them against the fallback's logical
+// model, only to record whether that variant differs: a fallback turn resends
+// the configured model's request unchanged.
+func (e *executor[Request, Response]) resolveSystemInstructions() error {
+	if e.systemResolver != nil {
+		prompt, variant, err := e.systemResolver.Resolve(e.capabilityModelName)
+		if err != nil {
+			return fmt.Errorf("resolving system instructions for model %q: %w", e.capabilityModelName, err)
+		}
+		if prompt == nil {
+			return fmt.Errorf("resolving system instructions for model %q: the resolver returned no prompt", e.capabilityModelName)
+		}
+		e.systemInstructions, e.systemVariant = prompt, variant
+		if e.refusalFallback != nil {
+			fallback := e.refusalFallback.LogicalModelID
+			if _, e.fallbackVariant, err = e.systemResolver.Resolve(fallback); err != nil {
+				return fmt.Errorf("resolving system instructions for refusal fallback %q: %w", fallback, err)
+			}
+			e.fallbackVariantDiffers = e.fallbackVariant != variant
+		}
+	}
+	for _, appended := range e.appendedSystemInstructions {
+		if e.systemInstructions == nil {
+			e.systemInstructions = appended
+			continue
+		}
+		composed, err := promptbuilder.MustNewPrompt("{{base}}\n\n{{appended}}").BindPrompt("base", e.systemInstructions)
+		if err != nil {
+			return fmt.Errorf("composing system instructions: %w", err)
+		}
+		if composed, err = composed.BindPrompt("appended", appended); err != nil {
+			return fmt.Errorf("composing system instructions: %w", err)
+		}
+		e.systemInstructions = composed
+	}
+	return nil
 }
 
 // buildFallback checks e's refusal fallback against the request e builds for
@@ -529,10 +588,22 @@ func (e *executor[Request, Response]) Execute(
 		done(response, err)
 	}()
 
-	clog.InfoContext(ctx, "Starting Claude agent execution",
+	startArgs := []any{
 		"prompt_length", len(prompt),
 		"prompt_suffix_length", len(promptSuffix),
-	)
+		"variant", e.systemVariant,
+	}
+	if e.fallbackVariantDiffers {
+		startArgs = append(startArgs, "fallback_variant", e.fallbackVariant)
+	}
+	clog.InfoContext(ctx, "Starting Claude agent execution", startArgs...)
+	if e.fallbackVariantDiffers {
+		clog.WarnContext(ctx, "refusal fallback would resolve a different system instructions variant; a fallback turn sends the configured model's variant",
+			"variant", e.systemVariant,
+			"fallback_variant", e.fallbackVariant,
+			"fallback_model", e.refusalFallback.LogicalModelID,
+		)
+	}
 
 	// Assemble the base request parameters: sorted tool definitions, the
 	// system prompt, the initial user message, and the cache breakpoints. The

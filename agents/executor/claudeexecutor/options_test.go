@@ -415,12 +415,8 @@ func TestWithAppendedSystemInstructions(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			e := &executor[*testBindable, *testResponse]{}
-			for _, opt := range tt.opts {
-				if err := opt(e); err != nil {
-					t.Fatalf("applying option: %v", err)
-				}
-			}
+			// New joins the appended prompts, so build through it.
+			e := newTestExecutor(t, tt.opts...)
 			got, err := e.systemInstructions.Build()
 			if err != nil {
 				t.Fatalf("Build: %v", err)

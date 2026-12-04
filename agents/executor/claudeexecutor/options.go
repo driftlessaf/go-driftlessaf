@@ -209,42 +209,43 @@ func WithToolArgsWithheld[Request promptbuilder.Bindable, Response any]() Option
 	}
 }
 
-// WithSystemInstructions sets custom system instructions
-func WithSystemInstructions[Request promptbuilder.Bindable, Response any](prompt *promptbuilder.Prompt) Option[Request, Response] {
+// WithSystemInstructions sets the system instructions, replacing any that an
+// earlier WithSystemInstructions or WithAppendedSystemInstructions set. New
+// resolves them once, against the executor's logical model, and the result is
+// the system prompt for the whole conversation, resume included: a
+// *promptbuilder.ByModel sends the variant its overlays give that model, and
+// a *promptbuilder.Prompt sends its own bytes on every model. With
+// WithRefusalFallback set, New also resolves them against the fallback's
+// logical model, only to compare variants, so it fails when that resolution
+// fails.
+func WithSystemInstructions[Request promptbuilder.Bindable, Response any](instructions promptbuilder.Resolver) Option[Request, Response] {
 	return func(e *executor[Request, Response]) error {
-		if prompt == nil {
+		// A nil *Prompt passed here is a non-nil Resolver.
+		if p, ok := instructions.(*promptbuilder.Prompt); instructions == nil || ok && p == nil {
 			return errors.New("system instructions prompt cannot be nil")
 		}
-		e.systemInstructions = prompt
+		e.systemResolver = instructions
+		e.appendedSystemInstructions = nil
 		return nil
 	}
 }
 
-// WithAppendedSystemInstructions adds prompt after any system instructions an
-// earlier option set, separated by a blank line, so both reach the model as
-// one system prompt; with none set it behaves like WithSystemInstructions.
-// Options apply in order, so the prompt lands after every system instruction
-// set before it. A wrapper that owns the closing contract of the system
-// prompt (such as the judge's JSON output format) applies it with this option
-// last, where a caller's WithSystemInstructions can add to it but not replace
-// it. Neither prompt is modified.
+// WithAppendedSystemInstructions adds prompt after the system instructions,
+// separated by a blank line, so both reach the model as one system prompt;
+// with none set it behaves like WithSystemInstructions. New joins it onto the
+// system instructions after resolving them, so it follows whichever variant
+// the logical model resolves. Options apply in order: the prompt lands after
+// every system instruction set before it, and a later WithSystemInstructions
+// replaces it. A wrapper that owns the closing contract of the system prompt
+// (such as the judge's JSON output format) applies it with this option last,
+// where a caller's WithSystemInstructions can add to it but not replace it.
+// Neither prompt is modified.
 func WithAppendedSystemInstructions[Request promptbuilder.Bindable, Response any](prompt *promptbuilder.Prompt) Option[Request, Response] {
 	return func(e *executor[Request, Response]) error {
 		if prompt == nil {
 			return errors.New("appended system instructions prompt cannot be nil")
 		}
-		if e.systemInstructions == nil {
-			e.systemInstructions = prompt
-			return nil
-		}
-		composed, err := promptbuilder.MustNewPrompt("{{base}}\n\n{{appended}}").BindPrompt("base", e.systemInstructions)
-		if err != nil {
-			return fmt.Errorf("composing system instructions: %w", err)
-		}
-		if composed, err = composed.BindPrompt("appended", prompt); err != nil {
-			return fmt.Errorf("composing system instructions: %w", err)
-		}
-		e.systemInstructions = composed
+		e.appendedSystemInstructions = append(e.appendedSystemInstructions, prompt)
 		return nil
 	}
 }
