@@ -82,6 +82,14 @@ type executor[Request promptbuilder.Bindable, Response any] struct {
 	maxTurns           int // maximum conversation turns before aborting
 	systemInstructions *promptbuilder.Prompt
 
+	// systemResolver is the system instructions WithSystemInstructions set,
+	// and appendedSystemInstructions the prompts WithAppendedSystemInstructions
+	// adds after them. New resolves and joins them into systemInstructions,
+	// and records the variant they resolved to in systemVariant.
+	systemResolver             promptbuilder.Resolver
+	appendedSystemInstructions []*promptbuilder.Prompt
+	systemVariant              promptbuilder.Variant
+
 	// userPromptSuffix, when non-nil, is an operator-authored prompt appended
 	// to the built user prompt with a blank-line separator. See
 	// WithUserPromptSuffix for which requests are bound into it.
@@ -254,6 +262,9 @@ func New[Request promptbuilder.Bindable, Response any](
 	if exec.omitToolReasoning && exec.submitTool.NoReasoning != nil {
 		exec.submitTool = *exec.submitTool.NoReasoning
 	}
+	if err := exec.resolveSystemInstructions(); err != nil {
+		return nil, err
+	}
 	// Effort resolution needs the final model and max_output_tokens, so it is
 	// validated after all options have been applied.
 	if exec.effortLevel != "" {
@@ -278,6 +289,36 @@ func New[Request promptbuilder.Bindable, Response any](
 	exec.telemetry = telemetry.NewRecorder(genaiMetrics, exec.model, exec.attribution.LogicalModel, exec.attribution.ProviderName, exec.resourceLabels, codeFromError)
 
 	return exec, nil
+}
+
+// resolveSystemInstructions resolves e's system instructions once, against
+// its logical model, and joins the appended prompts onto the result.
+func (e *executor[Request, Response]) resolveSystemInstructions() error {
+	if e.systemResolver != nil {
+		prompt, variant, err := e.systemResolver.Resolve(e.capabilityModel)
+		if err != nil {
+			return fmt.Errorf("resolving system instructions for model %q: %w", e.capabilityModel, err)
+		}
+		if prompt == nil {
+			return fmt.Errorf("resolving system instructions for model %q: the resolver returned no prompt", e.capabilityModel)
+		}
+		e.systemInstructions, e.systemVariant = prompt, variant
+	}
+	for _, appended := range e.appendedSystemInstructions {
+		if e.systemInstructions == nil {
+			e.systemInstructions = appended
+			continue
+		}
+		composed, err := promptbuilder.MustNewPrompt("{{base}}\n\n{{appended}}").BindPrompt("base", e.systemInstructions)
+		if err != nil {
+			return fmt.Errorf("composing system instructions: %w", err)
+		}
+		if composed, err = composed.BindPrompt("appended", appended); err != nil {
+			return fmt.Errorf("composing system instructions: %w", err)
+		}
+		e.systemInstructions = composed
+	}
+	return nil
 }
 
 // Execute implements the Interface
@@ -492,6 +533,7 @@ func (e *executor[Request, Response]) runConversation(
 	// Create a new chat session with optional seed messages
 	clog.InfoContext(ctx, "Creating Google AI chat session",
 		"model", e.model,
+		"variant", e.systemVariant,
 	)
 
 	// Seed tool calls extend history below. The chat is then created from the

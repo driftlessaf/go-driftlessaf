@@ -61,7 +61,7 @@ The executor supports various configuration options:
   - WithTemperature: Control response randomness (0.0-2.0)
   - WithoutTemperature: Omit temperature when an explicit route disallows sampling parameters
   - WithMaxOutputTokens: Set maximum response length
-  - WithSystemInstructions: Provide system-level instructions
+  - WithSystemInstructions: Provide system-level instructions, a *promptbuilder.Prompt or a per-model *promptbuilder.ByModel that New resolves once against the logical model
   - WithUserPromptSuffix: Append a prompt to the built user prompt
   - WithResponseMIMEType: Set response format (e.g., "application/json")
   - WithResponseSchema: Define structured output schema
