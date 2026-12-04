@@ -233,13 +233,19 @@ func WithToolArgsWithheld[Request promptbuilder.Bindable, Response any]() Option
 	}
 }
 
-// WithSystemInstructions sets the system prompt.
-func WithSystemInstructions[Request promptbuilder.Bindable, Response any](prompt *promptbuilder.Prompt) Option[Request, Response] {
+// WithSystemInstructions sets the system prompt. New resolves it once,
+// against the logical model WithAttribution sets, and the result is the
+// system prompt for the whole conversation: a *promptbuilder.ByModel sends the
+// variant its overlays give that model, and a *promptbuilder.Prompt sends its
+// own bytes on every model. Without WithAttribution the logical model is
+// empty, so a *promptbuilder.ByModel sends every slot's default.
+func WithSystemInstructions[Request promptbuilder.Bindable, Response any](instructions promptbuilder.Resolver) Option[Request, Response] {
 	return func(e *executor[Request, Response]) error {
-		if prompt == nil {
+		// A nil *Prompt passed here is a non-nil Resolver.
+		if p, ok := instructions.(*promptbuilder.Prompt); instructions == nil || ok && p == nil {
 			return errors.New("system instructions prompt cannot be nil")
 		}
-		e.systemInstructions = prompt
+		e.systemResolver = instructions
 		return nil
 	}
 }

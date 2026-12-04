@@ -61,6 +61,12 @@ type executor[Request promptbuilder.Bindable, Response any] struct {
 	systemInstructions *promptbuilder.Prompt
 	prompt             *promptbuilder.Prompt
 
+	// systemResolver is the system instructions WithSystemInstructions set.
+	// New resolves it into systemInstructions and records the variant it
+	// resolved to in systemVariant.
+	systemResolver promptbuilder.Resolver
+	systemVariant  promptbuilder.Variant
+
 	// userPromptSuffix, when non-nil, is an operator-authored prompt appended
 	// to the built user prompt with a blank-line separator. See
 	// WithUserPromptSuffix for which requests are bound into it.
@@ -141,6 +147,10 @@ func New[Request promptbuilder.Bindable, Response any](
 		}
 	}
 
+	if err := e.resolveSystemInstructions(); err != nil {
+		return nil, err
+	}
+
 	// The recorder is built after options so it captures the final model and
 	// resource labels. codeFromError is nil because this executor does not
 	// record genai.api.requests: it has no error→code mapping yet, and wiring
@@ -148,6 +158,25 @@ func New[Request promptbuilder.Bindable, Response any](
 	e.telemetry = telemetry.NewRecorder(metrics.NewGenAI("chainguard.ai.agents"), e.modelName, e.attribution.LogicalModel, e.attribution.ProviderName, e.resourceLabels, nil)
 
 	return e, nil
+}
+
+// resolveSystemInstructions resolves e's system instructions once, against
+// its logical model. Without WithAttribution the logical model is empty, and a
+// *promptbuilder.ByModel resolves every slot to its default.
+func (e *executor[Request, Response]) resolveSystemInstructions() error {
+	if e.systemResolver == nil {
+		return nil
+	}
+	logicalModel := e.attribution.LogicalModel
+	prompt, variant, err := e.systemResolver.Resolve(logicalModel)
+	if err != nil {
+		return fmt.Errorf("resolving system instructions for model %q: %w", logicalModel, err)
+	}
+	if prompt == nil {
+		return fmt.Errorf("resolving system instructions for model %q: the resolver returned no prompt", logicalModel)
+	}
+	e.systemInstructions, e.systemVariant = prompt, variant
+	return nil
 }
 
 // Execute runs the agent conversation with the given request and tools.
@@ -186,6 +215,7 @@ func (e *executor[Request, Response]) Execute(
 	clog.InfoContext(ctx, "Starting OpenAI-compatible agent execution",
 		"model", e.modelName,
 		"prompt_length", len(prompt),
+		"variant", e.systemVariant,
 	)
 
 	// submitToolName is the configured terminal tool the model calls to

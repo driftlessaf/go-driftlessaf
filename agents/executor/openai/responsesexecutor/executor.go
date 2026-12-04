@@ -42,10 +42,16 @@ import (
 // Concurrent tools must synchronize shared state themselves. Reasoning and cache
 // tokens are subsets of output and input tokens, respectively, not extra usage.
 type Config[Response any] struct {
-	Model               string
-	Attribution         agenttrace.Attribution
-	UserPrompt          *promptbuilder.Prompt
-	SystemInstructions  *promptbuilder.Prompt
+	Model       string
+	Attribution agenttrace.Attribution
+	UserPrompt  *promptbuilder.Prompt
+	// SystemInstructions are resolved once, in New, against
+	// Attribution.LogicalModel, and the result is the instructions for the
+	// whole conversation, resume included: a *promptbuilder.ByModel sends the
+	// variant its overlays give that model, and a *promptbuilder.Prompt sends
+	// its own bytes on every model. Nil, or a nil *promptbuilder.Prompt, sends
+	// no instructions.
+	SystemInstructions  promptbuilder.Resolver
 	UserPromptSuffix    *promptbuilder.Prompt
 	MaxTurns            int
 	ToolCallConcurrency int
@@ -100,6 +106,11 @@ type executor[Request promptbuilder.Bindable, Response any] struct {
 	config   Config[Response]
 	submit   submitresult.ResponsesMetadata[Response]
 	recorder *telemetry.Recorder
+
+	// systemInstructions is config.SystemInstructions resolved by New, nil
+	// for none, and systemVariant the variant it resolved to.
+	systemInstructions *promptbuilder.Prompt
+	systemVariant      promptbuilder.Variant
 }
 
 // Empty requested means provider default; empty reported means unavailable.
@@ -155,12 +166,34 @@ func New[Request promptbuilder.Bindable, Response any](client responses.Response
 		suspendTool := *cfg.SuspendTool
 		cfg.SuspendTool = &suspendTool
 	}
+	systemInstructions, systemVariant, err := resolveSystemInstructions(cfg.SystemInstructions, cfg.Attribution.LogicalModel)
+	if err != nil {
+		return nil, err
+	}
 	return &executor[Request, Response]{
-		client:   client,
-		config:   cfg,
-		submit:   submit,
-		recorder: telemetry.NewRecorder(metrics.NewGenAI("chainguard.ai.agents"), cfg.Model, cfg.Attribution.LogicalModel, cfg.Attribution.ProviderName, cfg.ResourceLabels, statusCode),
+		client:             client,
+		config:             cfg,
+		submit:             submit,
+		recorder:           telemetry.NewRecorder(metrics.NewGenAI("chainguard.ai.agents"), cfg.Model, cfg.Attribution.LogicalModel, cfg.Attribution.ProviderName, cfg.ResourceLabels, statusCode),
+		systemInstructions: systemInstructions,
+		systemVariant:      systemVariant,
 	}, nil
+}
+
+// resolveSystemInstructions resolves instructions against logicalModel. A
+// nil Resolver, or a nil *Prompt inside one, resolves to no instructions.
+func resolveSystemInstructions(instructions promptbuilder.Resolver, logicalModel string) (*promptbuilder.Prompt, promptbuilder.Variant, error) {
+	if p, ok := instructions.(*promptbuilder.Prompt); instructions == nil || ok && p == nil {
+		return nil, "", nil
+	}
+	prompt, variant, err := instructions.Resolve(logicalModel)
+	if err != nil {
+		return nil, "", fmt.Errorf("resolving system instructions for model %q: %w", logicalModel, err)
+	}
+	if prompt == nil {
+		return nil, "", fmt.Errorf("resolving system instructions for model %q: the resolver returned no prompt", logicalModel)
+	}
+	return prompt, variant, nil
 }
 
 func (e *executor[Request, Response]) Execute(ctx context.Context, request Request, tools map[string]toolcall.Tool[Response]) (response Response, err error) {
@@ -186,6 +219,11 @@ func (e *executor[Request, Response]) Execute(ctx context.Context, request Reque
 	}
 	trace, done := agenttrace.StartTrace[Response](ctx, prompt)
 	defer func() { done(response, err) }()
+	clog.InfoContext(ctx, "Starting Responses agent execution",
+		"model", e.config.Model,
+		"prompt_length", len(prompt),
+		"variant", e.systemVariant,
+	)
 	params, err := e.staticParams(tools)
 	if err != nil {
 		return response, err
@@ -209,8 +247,8 @@ func (e *executor[Request, Response]) staticParams(tools map[string]toolcall.Too
 		Include:           []responses.ResponseIncludable{responses.ResponseIncludableReasoningEncryptedContent},
 		Tools:             defs,
 	}
-	if e.config.SystemInstructions != nil {
-		instructions, err := e.config.SystemInstructions.Build()
+	if e.systemInstructions != nil {
+		instructions, err := e.systemInstructions.Build()
 		if err != nil {
 			return responses.ResponseNewParams{}, err
 		}
