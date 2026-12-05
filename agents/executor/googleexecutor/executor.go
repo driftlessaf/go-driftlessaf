@@ -203,8 +203,8 @@ func New[Request promptbuilder.Bindable, Response any](
 	exec := &executor[Request, Response]{
 		client:              client,
 		prompt:              prompt,
-		model:               "gemini-3.8-flash",         // Default to Gemini 3.8 Flash
-		capabilityModel:     "gemini-3.8-flash",         // Same identity on the legacy path
+		model:               "gemini-4-hydrogen",        // Default to Gemini 4 Hydrogen
+		capabilityModel:     "gemini-4-hydrogen",        // Same identity on the legacy path
 		temperature:         0.1,                        // Default for Gemini 2.x only; see generationConfig
 		maxOutputTokens:     8192,                       // Default max tokens
 		maxTurns:            DefaultMaxTurns,            // Default max conversation turns

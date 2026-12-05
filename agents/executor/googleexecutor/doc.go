@@ -77,7 +77,7 @@ The executor supports various configuration options:
 Thinking mode allows Gemini to show its internal reasoning process. When enabled,
 thought summaries are captured in the trace, unless WithThinkingSummaries(false)
 or the model's provider facts leave them out. WithThinking sets a raw token budget,
-which Gemini 2.x models take; Gemini 3.x models, including the default, take a
+which Gemini 2.x models take; Gemini 3.x and later, including the default, take a
 discrete thinking level, so use WithEffort with them:
 
 	executor, err := googleexecutor.New[*Request, *Response](

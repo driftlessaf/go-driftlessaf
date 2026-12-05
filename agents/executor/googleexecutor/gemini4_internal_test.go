@@ -35,11 +35,17 @@ func TestNewOutputTokenLimit(t *testing.T) {
 		opts    []Option[*testBindable, *testResponse]
 		wantErr bool
 	}{{
-		name: "gemini 3.8 at the default limit",
-		opts: []Option[*testBindable, *testResponse]{WithMaxOutputTokens[*testBindable, *testResponse](65536)},
+		name: "gemini 3 at the default limit",
+		opts: []Option[*testBindable, *testResponse]{
+			WithModel[*testBindable, *testResponse]("gemini-3.5-flash-lite"),
+			WithMaxOutputTokens[*testBindable, *testResponse](65536),
+		},
 	}, {
-		name:    "gemini 3.8 above the default limit",
-		opts:    []Option[*testBindable, *testResponse]{WithMaxOutputTokens[*testBindable, *testResponse](65537)},
+		name: "gemini 3 above the default limit",
+		opts: []Option[*testBindable, *testResponse]{
+			WithModel[*testBindable, *testResponse]("gemini-3.5-flash-lite"),
+			WithMaxOutputTokens[*testBindable, *testResponse](65537),
+		},
 		wantErr: true,
 	}, {
 		name: "gemini 4 long decode above one request",

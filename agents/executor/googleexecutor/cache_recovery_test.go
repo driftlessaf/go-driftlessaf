@@ -212,6 +212,9 @@ func newCacheTestExecutor(t *testing.T, srv *httptest.Server, opts ...googleexec
 		t.Fatalf("NewPrompt (system): %v", err)
 	}
 	opts = append([]googleexecutor.Option[errCapRequest, errCapResponse]{
+		// Gemini 4 rejects explicit context caching; these tests need a model
+		// that creates caches.
+		googleexecutor.WithModel[errCapRequest, errCapResponse]("gemini-3.5-flash-lite"),
 		googleexecutor.WithRetryConfig[errCapRequest, errCapResponse](fastRetry(0)),
 		googleexecutor.WithMaxTurns[errCapRequest, errCapResponse](5),
 		googleexecutor.WithSystemInstructions[errCapRequest, errCapResponse](sysPrompt),

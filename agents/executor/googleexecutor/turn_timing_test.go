@@ -231,6 +231,7 @@ func TestTurnWrapsItsModelCallAndToolRuns(t *testing.T) {
 		}
 		// Context caching stays on: its creation tokens belong to turn 0.
 		exec, err := googleexecutor.New[errCapRequest, errCapResponse](model.client(), prompt,
+			googleexecutor.WithModel[errCapRequest, errCapResponse]("gemini-3.5-flash-lite"),
 			googleexecutor.WithRetryConfig[errCapRequest, errCapResponse](fastRetry(0)),
 		)
 		if err != nil {

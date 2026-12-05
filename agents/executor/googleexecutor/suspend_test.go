@@ -143,6 +143,7 @@ func newSuspendExecutor(t *testing.T, url string, extra ...googleexecutor.Option
 		t.Fatal(err)
 	}
 	opts := append([]googleexecutor.Option[errCapRequest, errCapResponse]{
+		googleexecutor.WithModel[errCapRequest, errCapResponse]("gemini-3.5-flash-lite"),
 		googleexecutor.WithRetryConfig[errCapRequest, errCapResponse](fastRetry(0)),
 		googleexecutor.WithMaxTurns[errCapRequest, errCapResponse](5),
 		googleexecutor.WithSystemInstructions[errCapRequest, errCapResponse](sys),

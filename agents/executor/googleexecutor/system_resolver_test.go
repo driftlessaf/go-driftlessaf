@@ -30,10 +30,10 @@ import (
 type execOption = googleexecutor.Option[errCapRequest, errCapResponse]
 
 const (
-	// gemini4Model is in the gemini-4 prompt profile, and defaultModel, the
-	// executor's default, is in no profile.
+	// gemini4Model is in the gemini-4 prompt profile, and gemini3Model is in
+	// no profile and takes an explicit context cache.
 	gemini4Model = "gemini-4-argon"
-	defaultModel = "gemini-3.8-flash"
+	gemini3Model = "gemini-3.5-flash-lite"
 
 	// overlayBase is the base every test ByModel shares: one fixed line and
 	// the notes slot.
@@ -65,8 +65,8 @@ func overlayFor(sel promptbuilder.Selector) promptbuilder.Overlay {
 	switch sel {
 	case promptbuilder.ModelID(gemini4Model):
 		return promptbuilder.NewOverlay("notes", sel, "notes for "+gemini4Model)
-	case promptbuilder.ModelID(defaultModel):
-		return promptbuilder.NewOverlay("notes", sel, "notes for "+defaultModel)
+	case promptbuilder.ModelID(gemini3Model):
+		return promptbuilder.NewOverlay("notes", sel, "notes for "+gemini3Model)
 	case promptbuilder.Profile(model.PromptProfileGemini4):
 		return promptbuilder.NewOverlay("notes", sel, "notes for gemini-4")
 	}
@@ -282,9 +282,9 @@ func TestSystemInstructionsVariantDriftsTheDigest(t *testing.T) {
 		)
 	}
 
-	// The overlay for defaultModel is dead on gemini4Model, so this ByModel
+	// The overlay for gemini3Model is dead on gemini4Model, so this ByModel
 	// resolves the default variant there.
-	overlaid, defaulted := executorFor(promptbuilder.ModelID(gemini4Model)), executorFor(promptbuilder.ModelID(defaultModel))
+	overlaid, defaulted := executorFor(promptbuilder.ModelID(gemini4Model)), executorFor(promptbuilder.ModelID(gemini3Model))
 	overlaidEnv, defaultedEnv := suspendOn(t, overlaid, tools).Envelope, suspendOn(t, defaulted, tools).Envelope
 
 	if overlaidEnv.ConfigDigest == defaultedEnv.ConfigDigest {
@@ -376,7 +376,7 @@ func cacheRecordingServer(t *testing.T) (string, func() [][]byte) {
 // variants and the same text for the same variant. Gemini 4 ids take no
 // explicit cache, so the overlay names a model id outside that profile.
 func TestSystemInstructionsCachedContentFollowsTheVariant(t *testing.T) {
-	notes := notesByModel(t, promptbuilder.ModelID(defaultModel))
+	notes := notesByModel(t, promptbuilder.ModelID(gemini3Model))
 	cachedFor := func(t *testing.T, modelID string) string {
 		t.Helper()
 		url, creates := cacheRecordingServer(t)
@@ -399,8 +399,8 @@ func TestSystemInstructionsCachedContentFollowsTheVariant(t *testing.T) {
 		return systemInstructionText(t, bodies[0])
 	}
 
-	overlaid, pro, preview := cachedFor(t, defaultModel), cachedFor(t, "gemini-2.5-pro"), cachedFor(t, "gemini-3-flash-preview")
-	if want := "Fixed rules.\nnotes for " + defaultModel; overlaid != want {
+	overlaid, pro, preview := cachedFor(t, gemini3Model), cachedFor(t, "gemini-2.5-pro"), cachedFor(t, "gemini-3-flash-preview")
+	if want := "Fixed rules.\nnotes for " + gemini3Model; overlaid != want {
 		t.Errorf("cached system instruction for the overlay's model: got = %q, want = %q", overlaid, want)
 	}
 	if want := "Fixed rules.\ndefault notes"; pro != want || preview != want {

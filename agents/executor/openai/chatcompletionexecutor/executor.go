@@ -120,7 +120,7 @@ func New[Request promptbuilder.Bindable, Response any](
 
 	e := &executor[Request, Response]{
 		client:          client,
-		modelName:       "google/gemini-3.5-flash",
+		modelName:       "google/gemini-3.5-flash-lite",
 		prompt:          prompt,
 		maxTokens:       8192,
 		maxTurns:        DefaultMaxTurns,
