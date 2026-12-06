@@ -6,6 +6,7 @@ SPDX-License-Identifier: Apache-2.0
 package claudeexecutor
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -118,6 +119,8 @@ func isRetryableClaudeError(err error) bool {
 			return true
 		}
 		switch apiErr.StatusCode {
+		case http.StatusUnauthorized:
+			return isExpiredBedrockSignature(err)
 		case 429, 503, 504, 529:
 			return true
 		}
@@ -132,4 +135,21 @@ func isRetryableClaudeError(err error) bool {
 		return true
 	}
 	return false
+}
+
+// A delayed Bedrock request can outlive its SigV4 signature. The transport
+// retrieves credentials and signs each new attempt.
+func isExpiredBedrockSignature(err error) bool {
+	apiErr, ok := errors.AsType[*anthropic.Error](err)
+	if !ok || apiErr.StatusCode != http.StatusUnauthorized || apiErr.Type() != anthropic.ErrorTypeAuthenticationError || apiErr.Request == nil || apiErr.Request.URL == nil {
+		return false
+	}
+	host := apiErr.Request.URL.Hostname()
+	if !strings.HasPrefix(host, "bedrock-runtime.") || !strings.HasSuffix(host, ".amazonaws.com") {
+		return false
+	}
+	var envelope struct {
+		Error struct{ Message string }
+	}
+	return json.Unmarshal([]byte(apiErr.RawJSON()), &envelope) == nil && strings.HasPrefix(envelope.Error.Message, "Signature expired:")
 }

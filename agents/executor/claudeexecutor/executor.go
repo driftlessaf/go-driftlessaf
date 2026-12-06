@@ -1133,14 +1133,14 @@ func (e *executor[Request, Response]) runConversation(
 				llmTurn.RecordError(fmt.Errorf("refusal fallback %s failed: %w", srv.modelName, err))
 				return response, true, retrying
 			}
-			// A stream the transport dropped on every attempt fails the item
+			// A stream dropped or signature expired on every attempt fails the item
 			// as infrastructure WITHOUT a requeue marker. A Delay requeue
 			// resets the dispatcher's attempt count, and a drop can repeat for
 			// one request (a turn that always outlives a proxy's stream
 			// limit), so it stays on the counted path that dead-letters at
 			// maxRetry. The marker keeps every consumer's transient gating.
-			if isTransportDrop(err) {
-				clog.WarnContext(ctx, "Claude response stream dropped on every attempt", "error", err)
+			if isTransportDrop(err) || isExpiredBedrockSignature(err) {
+				clog.WarnContext(ctx, "Claude request failed on every attempt", "error", err)
 				return response, true, workqueue.InfrastructureError(fmt.Errorf("failed to stream Claude response: %w", err))
 			}
 			// If the error is a retryable Claude API error (isRetryableClaudeError:

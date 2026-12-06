@@ -85,6 +85,38 @@ func TestIsRetryableClaudeError(t *testing.T) {
 	}
 }
 
+func TestExpiredSignatureRetryRequiresBedrockAuthenticationError(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		host   string
+		status int
+		body   string
+		want   bool
+	}{
+		{name: "Bedrock expired signature", host: "bedrock-runtime.us-east-1.amazonaws.com", status: http.StatusUnauthorized, body: `{"error":{"type":"authentication_error","message":"Signature expired: request is old"}}`, want: true},
+		{name: "other backend", host: "api.anthropic.com", status: http.StatusUnauthorized, body: `{"error":{"type":"authentication_error","message":"Signature expired: request is old"}}`},
+		{name: "lookalike host", host: "bedrock-runtime.us-east-1.amazonaws.com.example.com", status: http.StatusUnauthorized, body: `{"error":{"type":"authentication_error","message":"Signature expired: request is old"}}`},
+		{name: "wrong status", host: "bedrock-runtime.us-east-1.amazonaws.com", status: http.StatusForbidden, body: `{"error":{"type":"authentication_error","message":"Signature expired: request is old"}}`},
+		{name: "wrong error type", host: "bedrock-runtime.us-east-1.amazonaws.com", status: http.StatusUnauthorized, body: `{"error":{"type":"invalid_request_error","message":"Signature expired: request is old"}}`},
+		{name: "unrelated message", host: "bedrock-runtime.us-east-1.amazonaws.com", status: http.StatusUnauthorized, body: `{"error":{"type":"authentication_error","message":"Invalid token; Signature expired: is not the reason"}}`},
+		{name: "missing error message", host: "bedrock-runtime.us-east-1.amazonaws.com", status: http.StatusUnauthorized, body: `{"error":{"type":"authentication_error"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			apiErr := &anthropic.Error{}
+			if err := json.Unmarshal([]byte(tc.body), apiErr); err != nil {
+				t.Fatal(err)
+			}
+			apiErr.StatusCode = tc.status
+			apiErr.Request = &http.Request{URL: &url.URL{Scheme: "https", Host: tc.host}}
+			if got := isRetryableClaudeError(fmt.Errorf("stream request: %w", apiErr)); got != tc.want {
+				t.Errorf("isRetryableClaudeError: got = %v, want = %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestResponseCodeFromError(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

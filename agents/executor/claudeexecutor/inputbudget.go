@@ -13,6 +13,7 @@ import (
 
 	agentexecutor "chainguard.dev/driftlessaf/agents/executor"
 	"chainguard.dev/driftlessaf/agents/executor/retry"
+	"chainguard.dev/driftlessaf/workqueue"
 	"github.com/anthropics/anthropic-sdk-go"
 	"github.com/chainguard-dev/clog"
 )
@@ -134,6 +135,9 @@ func (e *executor[Request, Response]) countTokens(ctx context.Context, cfg retry
 		return e.messages.CountTokens(attemptCtx, cp)
 	})
 	if err != nil {
+		if isExpiredBedrockSignature(err) {
+			return 0, workqueue.InfrastructureError(fmt.Errorf("failed to count Claude request tokens: %w", err))
+		}
 		if requeueErr := retry.RequeueIfRetryable(ctx, err, isRetryableClaudeError, "Claude API"); requeueErr != nil {
 			return 0, fmt.Errorf("%w: %w", requeueErr, err)
 		}
