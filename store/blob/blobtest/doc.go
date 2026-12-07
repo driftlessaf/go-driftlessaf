@@ -9,5 +9,6 @@ SPDX-License-Identifier: Apache-2.0
 // — is driven through the same [RunConformance] table, so an in-memory double
 // cannot silently diverge from the real implementation: the moment a backend
 // stops matching the contract, its conformance test fails. A backend that
-// implements GetVersion also runs [RunVersionConformance].
+// implements GetVersion also runs [RunVersionConformance]. A backend that
+// implements PutWithMetadata also runs [RunMetadataConformance].
 package blobtest

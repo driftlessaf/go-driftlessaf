@@ -36,6 +36,10 @@ func TestMem_VersionConformance(t *testing.T) {
 	}
 }
 
+func TestMem_MetadataConformance(t *testing.T) {
+	blobtest.RunMetadataConformance(t, func() blobtest.MetadataStore { return blob.NewMem() })
+}
+
 // TestMem_VersionCreated pins that each generation's creation time is the
 // injected clock's time when the write that created it succeeded.
 func TestMem_VersionCreated(t *testing.T) {

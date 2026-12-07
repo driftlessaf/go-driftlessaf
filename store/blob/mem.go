@@ -7,6 +7,7 @@ package blob
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -23,9 +24,10 @@ type Mem struct {
 }
 
 type memObject struct {
-	data    []byte
-	gen     Gen
-	created time.Time
+	data     []byte
+	gen      Gen
+	created  time.Time
+	metadata map[string]string
 }
 
 // NewMem returns an empty in-memory blob backend. It records each generation's
@@ -46,7 +48,13 @@ func NewMemWithClock(now func() time.Time) *Mem {
 
 // Put writes data at name subject to cond, returning the object's new
 // generation. It fails with ErrPreconditionFailed when cond is not satisfied.
-func (m *Mem) Put(_ context.Context, name string, data []byte, cond Cond) (Gen, error) {
+func (m *Mem) Put(ctx context.Context, name string, data []byte, cond Cond) (Gen, error) {
+	return m.PutWithMetadata(ctx, name, data, nil, cond)
+}
+
+// PutWithMetadata writes a generation's bytes and custom metadata subject to
+// cond. A rejected precondition preserves the existing generation.
+func (m *Mem) PutWithMetadata(_ context.Context, name string, data []byte, metadata map[string]string, cond Cond) (Gen, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -68,8 +76,11 @@ func (m *Mem) Put(_ context.Context, name string, data []byte, cond Cond) (Gen, 
 
 	gen := m.nextGen
 	m.nextGen++
-	// Clone so a caller mutating data after the write can't alter stored bytes.
-	m.objects[name] = memObject{data: slices.Clone(data), gen: gen, created: m.now()}
+	if len(metadata) == 0 {
+		metadata = nil
+	}
+	// Clone the bytes and metadata so callers can edit their inputs after a write.
+	m.objects[name] = memObject{data: slices.Clone(data), gen: gen, created: m.now(), metadata: maps.Clone(metadata)}
 	return gen, nil
 }
 
@@ -87,9 +98,9 @@ func (m *Mem) Get(_ context.Context, name string) ([]byte, Gen, bool, error) {
 	return slices.Clone(o.data), o.gen, true, nil
 }
 
-// GetVersion returns the object's current generation with its bytes and
-// creation time; ok is false (zero Version, nil error) when no object exists at
-// name.
+// GetVersion returns the object's current generation with its bytes, creation
+// time and custom metadata. It reports absence as a zero Version, false and a
+// nil error.
 func (m *Mem) GetVersion(_ context.Context, name string) (Version, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -98,7 +109,7 @@ func (m *Mem) GetVersion(_ context.Context, name string) (Version, bool, error) 
 	if !ok {
 		return Version{}, false, nil
 	}
-	return Version{Data: slices.Clone(o.data), Gen: o.gen, Created: o.created}, true, nil
+	return Version{Data: slices.Clone(o.data), Gen: o.gen, Created: o.created, Metadata: maps.Clone(o.metadata)}, true, nil
 }
 
 // Delete removes name. With ifGen == 0 the delete is unconditional; with

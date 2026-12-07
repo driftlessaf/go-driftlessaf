@@ -42,6 +42,7 @@ type upload struct {
 	UploadType        string
 	IfGenerationMatch string
 	CRC32C            string
+	Metadata          map[string]string
 	Media             []byte
 }
 
@@ -58,7 +59,8 @@ func readUpload(r *http.Request) (upload, error) {
 		return upload{}, fmt.Errorf("reading metadata part: %w", err)
 	}
 	var meta struct {
-		CRC32C string `json:"crc32c"`
+		CRC32C   string            `json:"crc32c"`
+		Metadata map[string]string `json:"metadata"`
 	}
 	if err := json.NewDecoder(metaPart).Decode(&meta); err != nil {
 		return upload{}, fmt.Errorf("decoding metadata: %w", err)
@@ -76,6 +78,7 @@ func readUpload(r *http.Request) (upload, error) {
 		UploadType:        q.Get("uploadType"),
 		IfGenerationMatch: q.Get("ifGenerationMatch"),
 		CRC32C:            meta.CRC32C,
+		Metadata:          meta.Metadata,
 		Media:             media,
 	}, nil
 }
@@ -162,6 +165,37 @@ func TestPut(t *testing.T) {
 				t.Errorf("uploads (-want, +got):\n%s", diff)
 			}
 		})
+	}
+}
+
+func TestPutWithMetadata(t *testing.T) {
+	bucket, object, gen := uuid.NewString(), uuid.NewString(), int64(7)
+	data := []byte("request")
+	metadata := map[string]string{"submission": uuid.NewString()}
+	handle, uploads := newUploadServer(t, bucket, object, gen, http.StatusOK, http.StatusPreconditionFailed, http.StatusOK)
+
+	store := New(handle)
+	create := blob.Cond{DoesNotExist: true}
+	got, err := store.PutWithMetadata(t.Context(), object, data, metadata, create)
+	if err != nil || got != blob.Gen(gen) {
+		t.Fatalf("PutWithMetadata(create): gen = %d, error = %v, want gen %d and no error", got, err, gen)
+	}
+	retry := map[string]string{"submission": uuid.NewString()}
+	if _, err := store.PutWithMetadata(t.Context(), object, data, retry, create); !errors.Is(err, blob.ErrPreconditionFailed) {
+		t.Fatalf("PutWithMetadata(create retry): got %v, want ErrPreconditionFailed", err)
+	}
+
+	if _, err := store.PutWithMetadata(t.Context(), object, data, retry, blob.Cond{GenerationMatch: blob.Gen(gen)}); err != nil {
+		t.Fatalf("PutWithMetadata(match generation): %v", err)
+	}
+
+	want := []upload{
+		{UploadType: "multipart", IfGenerationMatch: "0", CRC32C: crc32c(data), Media: data, Metadata: metadata},
+		{UploadType: "multipart", IfGenerationMatch: "0", CRC32C: crc32c(data), Media: data, Metadata: retry},
+		{UploadType: "multipart", IfGenerationMatch: strconv.FormatInt(gen, 10), CRC32C: crc32c(data), Media: data, Metadata: retry},
+	}
+	if diff := cmp.Diff(want, uploads(), equateBytes); diff != "" {
+		t.Errorf("uploads (-want, +got):\n%s", diff)
 	}
 }
 

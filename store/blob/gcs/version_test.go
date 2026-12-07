@@ -6,6 +6,7 @@ SPDX-License-Identifier: Apache-2.0
 package gcs
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -27,10 +28,11 @@ import (
 // is the RFC 3339 timeCreated for an attributes response, and body is the
 // media for a read.
 type versionResponse struct {
-	status  int
-	gen     int64
-	created string
-	body    string
+	status   int
+	gen      int64
+	created  string
+	metadata map[string]string
+	body     string
 }
 
 // versionRequest is one request as the version server received it.
@@ -72,7 +74,15 @@ func newVersionServer(t *testing.T, bucket, object string, attrs, media []versio
 				fmt.Fprintf(w, `{"error":{"code":%d,"message":"attrs failed"}}`, resp.status)
 				return
 			}
-			fmt.Fprintf(w, `{"bucket":%q,"name":%q,"generation":"%d","timeCreated":%q}`, bucket, object, resp.gen, resp.created)
+			if err := json.NewEncoder(w).Encode(struct {
+				Bucket     string            `json:"bucket"`
+				Name       string            `json:"name"`
+				Generation int64             `json:"generation,string"`
+				Created    string            `json:"timeCreated"`
+				Metadata   map[string]string `json:"metadata,omitempty"`
+			}{Bucket: bucket, Name: object, Generation: resp.gen, Created: resp.created, Metadata: resp.metadata}); err != nil {
+				t.Errorf("encoding attributes: %v", err)
+			}
 		case "/" + bucket + "/" + object:
 			requests = append(requests, versionRequest{Kind: "media", Generation: gen})
 			resp := next("media", media)
@@ -107,8 +117,10 @@ func newVersionServer(t *testing.T, bucket, object string, attrs, media []versio
 func TestGetVersion(t *testing.T) {
 	created1 := time.Date(2026, time.November, 19, 20, 0, 0, 123_000_000, time.UTC)
 	created2 := created1.Add(time.Minute)
-	attrs7 := versionResponse{status: http.StatusOK, gen: 7, created: created1.Format(time.RFC3339Nano)}
-	attrs8 := versionResponse{status: http.StatusOK, gen: 8, created: created2.Format(time.RFC3339Nano)}
+	attrs7 := versionResponse{status: http.StatusOK, gen: 7, created: created1.Format(time.RFC3339Nano),
+		metadata: map[string]string{"submission": "first"}}
+	attrs8 := versionResponse{status: http.StatusOK, gen: 8, created: created2.Format(time.RFC3339Nano),
+		metadata: map[string]string{"submission": "second"}}
 	notFound := versionResponse{status: http.StatusNotFound}
 
 	for _, tt := range []struct {
@@ -123,7 +135,7 @@ func TestGetVersion(t *testing.T) {
 		name:         "current generation",
 		attrs:        []versionResponse{attrs7},
 		media:        []versionResponse{{status: http.StatusOK, body: "first"}},
-		want:         blob.Version{Data: []byte("first"), Gen: 7, Created: created1},
+		want:         blob.Version{Data: []byte("first"), Gen: 7, Created: created1, Metadata: attrs7.metadata},
 		wantOK:       true,
 		wantRequests: []versionRequest{{Kind: "attrs"}, {Kind: "media", Generation: "7"}},
 	}, {
@@ -141,7 +153,7 @@ func TestGetVersion(t *testing.T) {
 		name:   "replaced before its bytes are read",
 		attrs:  []versionResponse{attrs7, attrs8},
 		media:  []versionResponse{notFound, {status: http.StatusOK, body: "second"}},
-		want:   blob.Version{Data: []byte("second"), Gen: 8, Created: created2},
+		want:   blob.Version{Data: []byte("second"), Gen: 8, Created: created2, Metadata: attrs8.metadata},
 		wantOK: true,
 		wantRequests: []versionRequest{
 			{Kind: "attrs"}, {Kind: "media", Generation: "7"},

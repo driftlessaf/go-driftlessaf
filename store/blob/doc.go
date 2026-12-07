@@ -21,6 +21,7 @@ SPDX-License-Identifier: Apache-2.0
 // and the GCS backend in the gcs subpackage provide the same method set:
 //
 //	Put(ctx, name string, data []byte, cond Cond) (Gen, error)
+//	PutWithMetadata(ctx, name string, data []byte, metadata map[string]string, cond Cond) (Gen, error)
 //	Get(ctx, name string) (data []byte, gen Gen, ok bool, err error)
 //	GetVersion(ctx, name string) (v Version, ok bool, err error)
 //	Delete(ctx, name string, ifGen Gen) error
@@ -37,6 +38,18 @@ SPDX-License-Identifier: Apache-2.0
 // it a read-modify-write against a known [Gen]. Delete is unconditional when
 // ifGen is zero and generation-conditional otherwise. Every write advances the
 // object's [Gen], invalidating generations captured before it.
+//
+// # Custom metadata
+//
+// PutWithMetadata writes an object's bytes and a small string map together.
+// The backend's metadata limits apply. GCS limits the combined size of keys and
+// values to 8 KiB per object. Put writes a generation with no custom metadata,
+// as does PutWithMetadata with a nil or empty map.
+//
+// GetVersion returns the custom metadata from the attributes of the generation
+// whose bytes it reads. Blob sets metadata only when it writes a generation.
+// External GCS clients can edit metadata in place, so the metadata returned by
+// GetVersion reflects the attributes at the time of the read.
 //
 // # Errors
 //

@@ -36,12 +36,19 @@ func New(bucket *storage.BucketHandle) *Store {
 // generation. A failed precondition (DoesNotExist against an existing object,
 // or a stale GenerationMatch) is reported as blob.ErrPreconditionFailed.
 func (s *Store) Put(ctx context.Context, name string, data []byte, cond blob.Cond) (blob.Gen, error) {
+	return s.PutWithMetadata(ctx, name, data, nil, cond)
+}
+
+// PutWithMetadata writes a generation's bytes and custom metadata subject to
+// cond. A rejected precondition preserves the existing generation.
+func (s *Store) PutWithMetadata(ctx context.Context, name string, data []byte, metadata map[string]string, cond blob.Cond) (blob.Gen, error) {
 	obj := s.bucket.Object(name)
 	if conds, ok := conditions(cond); ok {
 		obj = obj.If(conds)
 	}
 	w := obj.NewWriter(ctx)
 	w.ContentType = "application/octet-stream"
+	w.Metadata = metadata
 	// The writer allocates a ChunkSize buffer up front, 16 MiB by default. A
 	// chunk one byte longer than data holds all of it, so the upload is a
 	// single request that the client can retry and that carries the CRC32C
@@ -96,11 +103,10 @@ func (s *Store) Get(ctx context.Context, name string) ([]byte, blob.Gen, bool, e
 // object is replaced between reading its attributes and reading its bytes.
 const maxVersionAttempts = 3
 
-// GetVersion returns the object's current generation with its bytes and
-// creation time; ok is false (zero Version, nil error) when no object exists at
-// name. It reads the object's attributes, then the bytes of the generation that
-// the attributes describe, so all three values come from one generation. When
-// that generation is replaced before its bytes are read, GetVersion starts
+// GetVersion returns the object's current generation with its bytes, creation
+// time and custom metadata. It reports absence as a zero Version, false and a
+// nil error. It reads the attributes first and uses their generation to pin the
+// download. If the generation disappears before the download, GetVersion starts
 // again, up to maxVersionAttempts times. A generation without a creation time
 // is an error.
 func (s *Store) GetVersion(ctx context.Context, name string) (blob.Version, bool, error) {
@@ -124,7 +130,11 @@ func (s *Store) GetVersion(ctx context.Context, name string) (blob.Version, bool
 		if !ok {
 			continue
 		}
-		return blob.Version{Data: data, Gen: blob.Gen(attrs.Generation), Created: attrs.Created}, true, nil
+		metadata := attrs.Metadata
+		if len(metadata) == 0 {
+			metadata = nil
+		}
+		return blob.Version{Data: data, Gen: blob.Gen(attrs.Generation), Created: attrs.Created, Metadata: metadata}, true, nil
 	}
 	return blob.Version{}, false, fmt.Errorf("blob get version %q: replaced before each of %d reads", name, maxVersionAttempts)
 }

@@ -39,14 +39,15 @@ type Object struct {
 	Gen  Gen
 }
 
-// Version is one generation of an object, as GetVersion returns it: the bytes,
-// the generation and when storage created that generation. A generation's
-// bytes and creation time never change, so Created is when the object reached
-// this state.
+// Version is one object generation, as returned by GetVersion. A generation's
+// bytes and creation time never change. Blob writes custom metadata with the
+// bytes. Any later metadata edits within that generation come from outside
+// blob. Metadata is nil when there is no custom metadata.
 type Version struct {
-	Data    []byte
-	Gen     Gen
-	Created time.Time
+	Data     []byte
+	Gen      Gen
+	Created  time.Time
+	Metadata map[string]string
 }
 
 // Page is one bounded slice of a List plus the cursor for the next. List never
