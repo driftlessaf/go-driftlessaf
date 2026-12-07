@@ -86,6 +86,10 @@ SPDX-License-Identifier: Apache-2.0
 //	agent, err := metaagent.NewRouted[*Request, *Result, MyCallbacks](ctx, router, selection, config)
 //	result, err := agent.Execute(ctx, request, callbacks)
 //
+// SystemInstructions takes any promptbuilder.Resolver. A *promptbuilder.ByModel
+// carries per-model overlays, and the executor resolves it once against the
+// agent's logical model: the selected route's, or the model name passed to New.
+//
 // The agent uses the submit_result tool to return structured results. The Resp
 // type's JSON tags define the schema for the tool's payload.
 //

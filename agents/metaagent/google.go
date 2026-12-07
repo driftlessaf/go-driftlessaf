@@ -163,8 +163,8 @@ func newGoogleAgentWithClient[Req promptbuilder.Bindable, Resp, CB any](
 		executorOpts = append(executorOpts, googleexecutor.WithToolArgsWithheld[Req, Resp]())
 	}
 
-	if config.SystemInstructions != nil {
-		executorOpts = append(executorOpts, googleexecutor.WithSystemInstructions[Req, Resp](config.SystemInstructions))
+	if instructions := systemInstructions(config.SystemInstructions); instructions != nil {
+		executorOpts = append(executorOpts, googleexecutor.WithSystemInstructions[Req, Resp](instructions))
 	}
 
 	// Gemini has no per-block prompt-cache semantics, so the suffix is simply

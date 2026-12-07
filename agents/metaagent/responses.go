@@ -127,7 +127,7 @@ func newRoutedResponsesAgent[Req promptbuilder.Bindable, Resp, CB any](binding O
 		Model:               binding.Plan().ProviderModelID(),
 		Attribution:         attribution,
 		UserPrompt:          config.UserPrompt,
-		SystemInstructions:  config.SystemInstructions,
+		SystemInstructions:  systemInstructions(config.SystemInstructions),
 		UserPromptSuffix:    config.UserPromptSuffix,
 		MaxTurns:            config.MaxTurns,
 		MaxTokens:           config.MaxTokens,

@@ -232,8 +232,8 @@ func newOpenAIAgentWithClient[Req promptbuilder.Bindable, Resp, CB any](
 		executorOpts = append(executorOpts, chatcompletionexecutor.WithToolArgsWithheld[Req, Resp]())
 	}
 
-	if config.SystemInstructions != nil {
-		executorOpts = append(executorOpts, chatcompletionexecutor.WithSystemInstructions[Req, Resp](config.SystemInstructions))
+	if instructions := systemInstructions(config.SystemInstructions); instructions != nil {
+		executorOpts = append(executorOpts, chatcompletionexecutor.WithSystemInstructions[Req, Resp](instructions))
 	}
 
 	// The OpenAI-compatible API has no per-block prompt-cache semantics, so
@@ -261,6 +261,13 @@ func newOpenAIAgentWithClient[Req promptbuilder.Bindable, Resp, CB any](
 func validateOpenAICompatibleConfig[Resp, CB any](config Config[Resp, CB]) error {
 	if config.UserPrompt == nil {
 		return fmt.Errorf("creating OpenAI-compatible executor: prompt cannot be nil")
+	}
+	// These constructors set no logical model, so the executor would resolve
+	// a ByModel against the empty id and send every slot's default.
+	if instructions := systemInstructions(config.SystemInstructions); instructions != nil {
+		if _, ok := instructions.(*promptbuilder.Prompt); !ok {
+			return fmt.Errorf("creating OpenAI-compatible executor: system instructions must be a *promptbuilder.Prompt, got %T: this constructor has no logical model to resolve them against; use NewWithTarget or NewRouted", instructions)
+		}
 	}
 	// Suspend/resume is not wired for this backend yet: chatcompletionexecutor has no
 	// suspend tool option, so a set SuspendToolName would otherwise be silently

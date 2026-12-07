@@ -20,8 +20,16 @@ import (
 //   - Resp is the structured response type returned by the agent.
 //   - CB is the type providing all tool callbacks.
 type Config[Resp, CB any] struct {
-	// SystemInstructions is the system prompt that defines the agent's role and behavior.
-	SystemInstructions *promptbuilder.Prompt
+	// SystemInstructions is the system prompt that defines the agent's role
+	// and behavior. Pass a *promptbuilder.Prompt for the same text on every
+	// model, or a *promptbuilder.ByModel for per-model overlays: the
+	// executor resolves it once, at construction, against the agent's
+	// logical model (the route's, or the model name passed to New). Nil, or
+	// a nil *promptbuilder.Prompt, means no system instructions. The legacy
+	// OpenAI-compatible constructors (New with a publisher/model id, and
+	// NewOpenAICompatible) know no logical model, so they accept only a
+	// *promptbuilder.Prompt.
+	SystemInstructions promptbuilder.Resolver
 
 	// UserPrompt is the template for formatting the user's request.
 	// The Req type is bound to this template via its Bind method.
@@ -301,6 +309,16 @@ type Config[Resp, CB any] struct {
 	// OmitSubmitReasoning removes the terminal tool's separate reasoning
 	// argument. The response type must carry any reasoning the caller needs.
 	OmitSubmitReasoning bool
+}
+
+// systemInstructions returns instructions, or nil when they are unset: a nil
+// Resolver or a nil *promptbuilder.Prompt stored in one. Every protocol path
+// passes the result on unchanged and skips the executor option when it is nil.
+func systemInstructions(instructions promptbuilder.Resolver) promptbuilder.Resolver {
+	if p, ok := instructions.(*promptbuilder.Prompt); ok && p == nil {
+		return nil
+	}
+	return instructions
 }
 
 // submitOptions builds the terminal submit tool's options: the metadata

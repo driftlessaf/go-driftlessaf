@@ -181,8 +181,8 @@ func newClaudeAgentWithMessages[Req promptbuilder.Bindable, Resp, CB any](
 		executorOpts = append(executorOpts, claudeexecutor.WithToolArgsWithheld[Req, Resp]())
 	}
 
-	if config.SystemInstructions != nil {
-		executorOpts = append(executorOpts, claudeexecutor.WithSystemInstructions[Req, Resp](config.SystemInstructions))
+	if instructions := systemInstructions(config.SystemInstructions); instructions != nil {
+		executorOpts = append(executorOpts, claudeexecutor.WithSystemInstructions[Req, Resp](instructions))
 	}
 
 	if config.UserPromptSuffix != nil {
