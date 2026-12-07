@@ -142,7 +142,7 @@ func (r *PRReconciler[Req, Resp, CB]) reconcilePath(ctx context.Context, res *gi
 	// closes the PR; a superseded one is refreshed in place with the newest
 	// update from the default branch. See WithBaseRevalidation.
 	if usePRBranch && r.baseRevalidation {
-		closePR, refresh, err := r.needsRefresh(ctx, cloneMgr, session, res, branchName)
+		closePR, refresh, err := r.needsRefresh(ctx, cloneMgr, session.CommitCount()+1, res, branchName)
 		if err != nil {
 			return err
 		}
@@ -397,10 +397,11 @@ func (r *PRReconciler[Req, Resp, CB]) reconcilePath(ctx context.Context, res *gi
 //   - base wants it but the PR branch does not → the PR is on-target; iterate.
 //   - both still want it → the PR is stale (a newer version exists); refresh
 //     the existing PR with the newest update from the default branch.
-func (r *PRReconciler[Req, Resp, CB]) needsRefresh(ctx context.Context, cloneMgr *clonemanager.Manager, session *changemanager.Session[PRData[Req]], res *githubreconciler.Resource, branchName string) (closePR bool, refresh bool, err error) {
-	depth := session.CommitCount() + 1
-
-	wantsBase, err := r.revalidate(ctx, cloneMgr, res, res.Ref, depth)
+//
+// depth is the commit depth to lease each ref at. The base-branch run carries
+// the IsBaseRevalidation mark.
+func (r *PRReconciler[Req, Resp, CB]) needsRefresh(ctx context.Context, cloneMgr *clonemanager.Manager, depth int, res *githubreconciler.Resource, branchName string) (closePR bool, refresh bool, err error) {
+	wantsBase, err := r.revalidate(MarkBaseRevalidation(ctx), cloneMgr, res, res.Ref, depth)
 	if err != nil {
 		return false, false, fmt.Errorf("revalidate base branch: %w", err)
 	}
@@ -413,6 +414,27 @@ func (r *PRReconciler[Req, Resp, CB]) needsRefresh(ctx context.Context, cloneMgr
 		return false, false, fmt.Errorf("revalidate PR branch: %w", err)
 	}
 	return false, wantsPR, nil
+}
+
+// baseRevalidationKey marks the context of base revalidation's analyzer run.
+type baseRevalidationKey struct{}
+
+// MarkBaseRevalidation marks ctx as the analyzer run that base revalidation
+// makes on the base branch. Base revalidation sets it (see
+// WithBaseRevalidation); analyzer tests can set it to run an analyzer as base
+// revalidation.
+func MarkBaseRevalidation(ctx context.Context) context.Context {
+	return context.WithValue(ctx, baseRevalidationKey{}, true)
+}
+
+// IsBaseRevalidation reports whether ctx belongs to the analyzer run that
+// base revalidation makes on the base branch (see WithBaseRevalidation). On
+// that run, an answer that wants no change closes the PR as already landed.
+// An analyzer for which no change on the base branch does not mean the update
+// landed can return an error wrapping ErrChangeWanted there to keep the PR.
+func IsBaseRevalidation(ctx context.Context) bool {
+	marked, _ := ctx.Value(baseRevalidationKey{}).(bool)
+	return marked
 }
 
 // revalidate leases ref, runs the analyzer against its worktree, and reports

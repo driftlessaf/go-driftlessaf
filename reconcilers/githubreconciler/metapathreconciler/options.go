@@ -141,7 +141,8 @@ func WithSyntheticPaths() Option {
 // WithBaseRevalidation makes the reconciler re-run the analyzer against the
 // base branch before iterating on a PR with CI findings, closing PRs whose
 // update has already landed and refreshing PRs superseded by a newer version
-// with the newest update (see needsRefresh). Off by default to avoid the
+// with the newest update (see needsRefresh). The analyzer can tell the
+// base-branch run apart with IsBaseRevalidation. Off by default to avoid the
 // extra analyzer runs for reconcilers that do not need it.
 func WithBaseRevalidation() PROption {
 	return prOption(func(o *prOptions) {
