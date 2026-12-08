@@ -422,9 +422,9 @@ func TestToolCallDuration(t *testing.T) {
 	trace := tracer.NewTrace(ctx, randomString())
 
 	tc := trace.StartToolCall("tc1", randomString(), nil)
+	tc.StartTime = time.Now().Add(-time.Second)
 
 	// Test duration before completion
-	time.Sleep(10 * time.Millisecond)
 	duration1 := tc.Duration()
 	if duration1 == 0 {
 		t.Error("incomplete tool call duration: got = 0, wanted = non-zero")
@@ -439,7 +439,6 @@ func TestToolCallDuration(t *testing.T) {
 	}
 
 	// Duration should be consistent after completion
-	time.Sleep(10 * time.Millisecond)
 	duration3 := tc.Duration()
 	if duration2 != duration3 {
 		t.Errorf("duration consistency: got = %v, wanted = %v", duration3, duration2)
@@ -451,8 +450,8 @@ func TestTraceComplete(t *testing.T) {
 	ctx := WithTracer[string](t.Context(), tracer)
 	trace := tracer.NewTrace(ctx, randomString())
 
-	// Sleep briefly to ensure EndTime is different from StartTime
-	time.Sleep(10 * time.Millisecond)
+	// Backdate the start so EndTime is different from StartTime
+	trace.StartTime = time.Now().Add(-time.Second)
 
 	result := randomString()
 	trace.complete(result, nil)
@@ -496,8 +495,9 @@ func TestTraceDuration(t *testing.T) {
 	ctx := WithTracer[string](t.Context(), tracer)
 	trace := tracer.NewTrace(ctx, randomString())
 
+	trace.StartTime = time.Now().Add(-time.Second)
+
 	// Test duration before completion
-	time.Sleep(10 * time.Millisecond)
 	duration1 := trace.Duration()
 	if duration1 == 0 {
 		t.Error("incomplete trace duration: got = 0, wanted = non-zero")
@@ -511,7 +511,6 @@ func TestTraceDuration(t *testing.T) {
 	}
 
 	// Duration should be consistent after completion
-	time.Sleep(10 * time.Millisecond)
 	duration3 := trace.Duration()
 	if duration2 != duration3 {
 		t.Errorf("duration consistency: got = %v, wanted = %v", duration3, duration2)
@@ -991,13 +990,13 @@ func TestBeginTurnBeforeEnd(t *testing.T) {
 func TestTraceStringEdgeCases(t *testing.T) {
 	tests := []struct {
 		name     string
-		setupFn  func() *Trace[string]
+		setupFn  func(ctx context.Context) *Trace[string]
 		contains []string // strings that should be in the output
 		excludes []string // strings that should NOT be in the output
 	}{{
 		name: "empty trace",
-		setupFn: func() *Trace[string] {
-			return (&mockTracer[string]{traces: &[]*Trace[string]{}}).NewTrace(context.Background(), "")
+		setupFn: func(ctx context.Context) *Trace[string] {
+			return (&mockTracer[string]{traces: &[]*Trace[string]{}}).NewTrace(ctx, "")
 		},
 		contains: []string{
 			"=== Trace",
@@ -1007,9 +1006,9 @@ func TestTraceStringEdgeCases(t *testing.T) {
 		},
 	}, {
 		name: "trace with very long prompt",
-		setupFn: func() *Trace[string] {
+		setupFn: func(ctx context.Context) *Trace[string] {
 			longPrompt := strings.Repeat("a", 1000)
-			return (&mockTracer[string]{traces: &[]*Trace[string]{}}).NewTrace(context.Background(), longPrompt)
+			return (&mockTracer[string]{traces: &[]*Trace[string]{}}).NewTrace(ctx, longPrompt)
 		},
 		contains: []string{
 			"=== Trace",
@@ -1018,9 +1017,9 @@ func TestTraceStringEdgeCases(t *testing.T) {
 		},
 	}, {
 		name: "trace with very long result",
-		setupFn: func() *Trace[string] {
+		setupFn: func(ctx context.Context) *Trace[string] {
 			tracer := &mockTracer[string]{traces: &[]*Trace[string]{}}
-			ctx := WithTracer[string](context.Background(), tracer)
+			ctx = WithTracer[string](ctx, tracer)
 			trace := tracer.NewTrace(ctx, "test")
 			longResult := strings.Repeat("b", 1000)
 			trace.complete(longResult, nil)
@@ -1037,9 +1036,9 @@ func TestTraceStringEdgeCases(t *testing.T) {
 		},
 	}, {
 		name: "trace with metadata",
-		setupFn: func() *Trace[string] {
+		setupFn: func(ctx context.Context) *Trace[string] {
 			tracer := &mockTracer[string]{traces: &[]*Trace[string]{}}
-			ctx := WithTracer[string](context.Background(), tracer)
+			ctx = WithTracer[string](ctx, tracer)
 			trace := tracer.NewTrace(ctx, "test with metadata")
 			trace.Metadata["custom_key"] = "custom_value"
 			trace.Metadata["number"] = 42
@@ -1055,9 +1054,9 @@ func TestTraceStringEdgeCases(t *testing.T) {
 		},
 	}, {
 		name: "trace with tool calls having long results",
-		setupFn: func() *Trace[string] {
+		setupFn: func(ctx context.Context) *Trace[string] {
 			tracer := &mockTracer[string]{traces: &[]*Trace[string]{}}
-			ctx := WithTracer[string](context.Background(), tracer)
+			ctx = WithTracer[string](ctx, tracer)
 			trace := tracer.NewTrace(ctx, "test")
 			tc := trace.StartToolCall("tc1", "test-tool", map[string]any{
 				"param1": "value1",
@@ -1081,9 +1080,9 @@ func TestTraceStringEdgeCases(t *testing.T) {
 		},
 	}, {
 		name: "trace with failed tool calls",
-		setupFn: func() *Trace[string] {
+		setupFn: func(ctx context.Context) *Trace[string] {
 			tracer := &mockTracer[string]{traces: &[]*Trace[string]{}}
-			ctx := WithTracer[string](context.Background(), tracer)
+			ctx = WithTracer[string](ctx, tracer)
 			trace := tracer.NewTrace(ctx, "test")
 			tc := trace.StartToolCall("tc1", "failing-tool", nil)
 			tc.Complete(nil, errors.New("tool failed"))
@@ -1099,9 +1098,9 @@ func TestTraceStringEdgeCases(t *testing.T) {
 		},
 	}, {
 		name: "trace with mixed tool call states",
-		setupFn: func() *Trace[string] {
+		setupFn: func(ctx context.Context) *Trace[string] {
 			tracer := &mockTracer[string]{traces: &[]*Trace[string]{}}
-			ctx := WithTracer[string](context.Background(), tracer)
+			ctx = WithTracer[string](ctx, tracer)
 			trace := tracer.NewTrace(ctx, "mixed test")
 
 			// Successful tool call
@@ -1134,8 +1133,8 @@ func TestTraceStringEdgeCases(t *testing.T) {
 		},
 	}, {
 		name: "trace that never completes",
-		setupFn: func() *Trace[string] {
-			trace := (&mockTracer[string]{traces: &[]*Trace[string]{}}).NewTrace(context.Background(), "incomplete")
+		setupFn: func(ctx context.Context) *Trace[string] {
+			trace := (&mockTracer[string]{traces: &[]*Trace[string]{}}).NewTrace(ctx, "incomplete")
 			tc := trace.StartToolCall("tc1", "incomplete-tool", nil)
 			// Don't complete the tool call or trace
 			_ = tc
@@ -1151,29 +1150,29 @@ func TestTraceStringEdgeCases(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			trace := tt.setupFn()
+			trace := tt.setupFn(t.Context())
 			output := trace.String()
 
 			// Check required strings are present
 			for _, required := range tt.contains {
 				if !strings.Contains(output, required) {
-					t.Errorf("Expected output to contain %q, but it didn't.\nFull output:\n%s", required, output)
+					t.Errorf("output: got = %q, want containing %q", output, required)
 				}
 			}
 
 			// Check excluded strings are not present
 			for _, excluded := range tt.excludes {
 				if strings.Contains(output, excluded) {
-					t.Errorf("Expected output to NOT contain %q, but it did.\nFull output:\n%s", excluded, output)
+					t.Errorf("output: got = %q, want not containing %q", output, excluded)
 				}
 			}
 
 			// Basic structure checks
 			if !strings.Contains(output, "=== Trace") {
-				t.Error("Output should contain trace header")
+				t.Errorf("output: got = %q, want containing trace header", output)
 			}
 			if !strings.Contains(output, "Duration:") {
-				t.Error("Output should contain duration information")
+				t.Errorf("output: got = %q, want containing duration information", output)
 			}
 		})
 	}
