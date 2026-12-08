@@ -351,6 +351,7 @@ func TestReconcilePullRequestCommentAck(t *testing.T) {
 	now := time.Now()
 	tests := []struct {
 		name            string
+		mode            Mode
 		enabled         bool
 		branch          string
 		labels          []string
@@ -365,7 +366,23 @@ func TestReconcilePullRequestCommentAck(t *testing.T) {
 		wantQueries int
 		wantReacted []string
 		wantRequeue bool
+		// wantCheckOutputs is optional; nil leaves check publication unconstrained.
+		wantCheckOutputs *int
 	}{{
+		name:             "fix mode: unrelated pull request skips advisory review",
+		mode:             ModeFix,
+		branch:           "feature/thing",
+		wantQueries:      0,
+		wantCheckOutputs: new(0),
+	}, {
+		name:             "fix mode: managed pull request still requeues",
+		mode:             ModeFix,
+		branch:           identity + "/some-path",
+		viewerDidAuthor:  true,
+		wantQueries:      1,
+		wantRequeue:      true,
+		wantCheckOutputs: new(1),
+	}, {
 		name:        "off: branch without the prefix asks nothing about ownership",
 		branch:      "feature/thing",
 		wantQueries: 0,
@@ -471,6 +488,7 @@ func TestReconcilePullRequestCommentAck(t *testing.T) {
 			api := &fakeCommentAPI{comments: comments, headCommitted: now.Add(-headAge)}
 			r := &core{
 				identity:      identity,
+				mode:          tc.mode,
 				statusManager: sm,
 				ackComments:   tc.enabled,
 				commentAPI:    func(*github.Client) commentack.API { return api },
@@ -490,6 +508,9 @@ func TestReconcilePullRequestCommentAck(t *testing.T) {
 			}
 			if diff := cmp.Diff(tc.wantReacted, api.reacted); diff != "" {
 				t.Errorf("reacted (-want, +got):\n%s", diff)
+			}
+			if tc.wantCheckOutputs != nil && len(fake.checkOutputs) != *tc.wantCheckOutputs {
+				t.Errorf("check outputs: got = %d, want = %d", len(fake.checkOutputs), *tc.wantCheckOutputs)
 			}
 			if len(fake.unexpected) > 0 {
 				t.Errorf("unexpected GitHub requests: %v", fake.unexpected)
