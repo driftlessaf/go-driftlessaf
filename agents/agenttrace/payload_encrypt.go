@@ -47,8 +47,9 @@ func omitField(obj map[string]json.RawMessage, key string) error {
 // sealSensitiveTraceFields replaces the free-text payload fields of a marshalled
 // trace-event JSON (input_prompt, result, tool_calls[].params, tool_calls[].result,
 // reasoning[].thinking) with sealed envelopes, leaving structural fields (ids,
-// model, agent_name, source, tokens, timings, exec_context, notes, errors) in plaintext
-// so cost views, the dashboard, and the MCP keep working without decrypt.
+// model, agent_name, source, tokens, timings, exec_context, notes,
+// system_instructions, errors) in plaintext so cost views, the dashboard, and
+// the MCP keep working without decrypt.
 //
 // The trace-level `metadata` (map[string]any) is by contract structural-only —
 // annotations set by the framework/executor, not free-form submission content —

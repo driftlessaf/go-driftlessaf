@@ -430,6 +430,69 @@ func TestTraceMarshalJSON(t *testing.T) {
 			},
 		},
 	}, {
+		// A strict recorder rejects a row carrying a key its table lacks, so a
+		// trace that records no system instructions must not emit the key.
+		name: "no system instructions adds no keys",
+		setup: func(t *testing.T) *Trace[string] {
+			tracer := &mockTracer[string]{traces: &[]*Trace[string]{}}
+			trace := tracer.NewTrace(t.Context(), "prompt")
+			trace.complete("done", nil)
+			return trace
+		},
+		want: map[string]any{
+			"input_prompt": "prompt",
+			"result":       "done",
+			"tool_calls":   []any{},
+			"exec_context": map[string]any{},
+		},
+		absent: []string{"system_instructions"},
+	}, {
+		name: "system instructions with only a digest omit the variants",
+		setup: func(t *testing.T) *Trace[string] {
+			tracer := &mockTracer[string]{traces: &[]*Trace[string]{}}
+			trace := tracer.NewTrace(t.Context(), "prompt")
+			if err := trace.RecordSystemInstructions(SystemInstructions{Digest: testDigest}); err != nil {
+				t.Fatalf("RecordSystemInstructions: %v", err)
+			}
+			trace.complete("done", nil)
+			return trace
+		},
+		want: map[string]any{
+			"input_prompt": "prompt",
+			"result":       "done",
+			"tool_calls":   []any{},
+			"exec_context": map[string]any{},
+			"system_instructions": map[string]any{
+				"digest": testDigest,
+			},
+		},
+	}, {
+		name: "system instructions round-trip",
+		setup: func(t *testing.T) *Trace[string] {
+			tracer := &mockTracer[string]{traces: &[]*Trace[string]{}}
+			trace := tracer.NewTrace(t.Context(), "prompt")
+			if err := trace.RecordSystemInstructions(SystemInstructions{
+				Variant:         "notes=profile:claude-5-5;tone=default",
+				Digest:          testDigest,
+				FallbackVariant: "notes=default;tone=default",
+			}); err != nil {
+				t.Fatalf("RecordSystemInstructions: %v", err)
+			}
+			trace.complete("done", nil)
+			return trace
+		},
+		want: map[string]any{
+			"input_prompt": "prompt",
+			"result":       "done",
+			"tool_calls":   []any{},
+			"exec_context": map[string]any{},
+			"system_instructions": map[string]any{
+				"variant":          "notes=profile:claude-5-5;tone=default",
+				"digest":           testDigest,
+				"fallback_variant": "notes=default;tone=default",
+			},
+		},
+	}, {
 		name: "noop provider omits otel_trace_id",
 		setup: func(t *testing.T) *Trace[string] {
 			tracer := &mockTracer[string]{traces: &[]*Trace[string]{}}

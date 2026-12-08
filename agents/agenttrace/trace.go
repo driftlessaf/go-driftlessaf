@@ -374,6 +374,11 @@ type Trace[T any] struct {
 	// bodies. Set by RecordNote; stored and exported in plaintext, never sealed.
 	Notes []NoteRef `json:"notes,omitempty"`
 
+	// SystemInstructions identifies the system instructions the conversation
+	// used. Nil when none were recorded. Set by RecordSystemInstructions;
+	// stored and exported in plaintext, never sealed.
+	SystemInstructions *SystemInstructions `json:"system_instructions,omitempty"`
+
 	// mu protects mutable fields during the build-up phase (concurrent
 	// tool calls). After Complete the trace is immutable.
 	mu sync.Mutex
@@ -1155,9 +1160,11 @@ func (t *Trace[T]) complete(result T, err error) {
 	t.Error = err
 	t.EndTime = time.Now()
 	span := t.span
+	siAttrs := systemInstructionsAttributes(t.SystemInstructions)
 	t.mu.Unlock()
 
 	if span != nil {
+		span.SetAttributes(siAttrs...)
 		// Emit the final result payload on the root invoke_agent span before
 		// ending it. Both gen_ai.completion and gen_ai.output.messages are
 		// emitted so backends that read either OTel-semconv variant of the
@@ -1202,6 +1209,19 @@ const (
 	AttrResumeLinkedTraceID = "driftlessaf.resume.linked_trace_id"
 )
 
+// System-instructions span attributes, set on the root span from the trace's
+// SystemInstructions when it completes or suspends, each only when its field
+// is non-empty.
+const (
+	// AttrSystemInstructionsVariant carries SystemInstructions.Variant.
+	AttrSystemInstructionsVariant = "driftlessaf.system_instructions.variant"
+	// AttrSystemInstructionsDigest carries SystemInstructions.Digest.
+	AttrSystemInstructionsDigest = "driftlessaf.system_instructions.digest"
+	// AttrSystemInstructionsFallbackVariant carries
+	// SystemInstructions.FallbackVariant.
+	AttrSystemInstructionsFallbackVariant = "driftlessaf.system_instructions.fallback_variant"
+)
+
 // Suspend finalizes the trace as suspended: it halted mid-run to await an
 // out-of-band signal (a human answer, a checkpoint wake) rather than
 // completing or failing. Unlike complete's error path, the root span is closed
@@ -1226,9 +1246,11 @@ func (t *Trace[T]) Suspend(reason string) {
 	t.SuspensionReason = reason
 	t.EndTime = time.Now()
 	span := t.span
+	siAttrs := systemInstructionsAttributes(t.SystemInstructions)
 	t.mu.Unlock()
 
 	if span != nil {
+		span.SetAttributes(siAttrs...)
 		span.SetAttributes(
 			attribute.String(AttrDisposition, DispositionSuspended),
 			attribute.String(AttrSuspensionReason, reason),
@@ -1342,6 +1364,10 @@ func (t *Trace[T]) String() string {
 		for _, n := range t.Notes {
 			fmt.Fprintf(&sb, "  %s (key %q, run %d, name %q, author %q)\n", n.Ref, n.Key, n.Run, n.Name, n.Author)
 		}
+	}
+
+	if si := t.SystemInstructions; si != nil {
+		fmt.Fprintf(&sb, "\nSystem instructions: digest %s, variant %q, fallback variant %q\n", si.Digest, si.Variant, si.FallbackVariant)
 	}
 
 	// Metadata if present

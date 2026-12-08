@@ -106,5 +106,15 @@
       {"name": "name", "type": "STRING", "mode": "NULLABLE"},
       {"name": "author", "type": "STRING", "mode": "NULLABLE"}
     ]
+  },
+  {
+    "name": "system_instructions",
+    "type": "RECORD",
+    "mode": "NULLABLE",
+    "fields": [
+      {"name": "variant", "type": "STRING", "mode": "NULLABLE"},
+      {"name": "digest", "type": "STRING", "mode": "NULLABLE"},
+      {"name": "fallback_variant", "type": "STRING", "mode": "NULLABLE"}
+    ]
   }
 ]
