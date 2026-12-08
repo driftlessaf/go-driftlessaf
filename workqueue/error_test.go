@@ -44,7 +44,7 @@ func TestRequeueAfter(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			err := RequeueAfter(tt.delay)
 			if err == nil {
-				t.Fatal("Expected non-nil error")
+				t.Fatalf("RequeueAfter(%v): got = %v, want = non-nil error", tt.delay, err)
 			}
 
 			gotDelay, ok := GetRequeueDelay(err)
@@ -52,7 +52,7 @@ func TestRequeueAfter(t *testing.T) {
 				t.Fatal("GetRequeueDelay returned false")
 			}
 			if gotDelay != tt.wantDelay {
-				t.Errorf("Got delay %v, want %v", gotDelay, tt.wantDelay)
+				t.Errorf("delay: got = %v, want = %v", gotDelay, tt.wantDelay)
 			}
 		})
 	}
@@ -587,25 +587,25 @@ func TestDeadLetterError(t *testing.T) {
 	// receiver→dispatcher hop performs.
 	s, _ := status.FromError(err)
 	if d := GetDeadLetterDetails(s.Err()); d == nil || d.GetMessage() != "permanent" {
-		t.Errorf("dead-letter marker did not survive the status round-trip: %v", d)
+		t.Errorf("dead-letter marker after status round-trip: got = %v, want = message %q", d, "permanent")
 	}
 }
 
 func TestDeadLetterErrorNil(t *testing.T) {
 	if err := DeadLetterError(nil, "unused"); err != nil {
-		t.Errorf("DeadLetterError(nil) = %v, want nil", err)
+		t.Errorf("DeadLetterError(nil): got = %v, want = nil", err)
 	}
 }
 
 func TestGetDeadLetterDetailsIgnoresPlainNonRetriable(t *testing.T) {
 	err := NonRetriableError(errors.New("plain"), "no retry")
 	if d := GetDeadLetterDetails(err); d != nil {
-		t.Errorf("GetDeadLetterDetails(NonRetriableError) = %v, want nil (a plain non-retriable must drop, not dead-letter)", d)
+		t.Errorf("GetDeadLetterDetails(NonRetriableError): got = %v, want = nil (a plain non-retriable must drop, not dead-letter)", d)
 	}
 	if d := GetDeadLetterDetails(errors.New("bare")); d != nil {
-		t.Errorf("GetDeadLetterDetails(bare error) = %v, want nil", d)
+		t.Errorf("GetDeadLetterDetails(bare error): got = %v, want = nil", d)
 	}
 	if d := GetDeadLetterDetails(nil); d != nil {
-		t.Errorf("GetDeadLetterDetails(nil) = %v, want nil", d)
+		t.Errorf("GetDeadLetterDetails(nil): got = %v, want = nil", d)
 	}
 }
