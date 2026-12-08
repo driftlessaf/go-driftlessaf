@@ -69,9 +69,9 @@ func goLookup(ctx context.Context, app *App, org string) <-chan lookupResult {
 	return ch
 }
 
-// A slow installation lookup for one org must not hold up a Get for another.
-// Before the fix every creation ran under the cache-wide write lock, so the
-// fast org's Get parked behind the slow org's lookup and this test hung.
+// A slow installation lookup for one org must not hold up a Get for another:
+// client creation does not run under the cache-wide lock, so the fast org's
+// Get completes while the slow org's lookup is still parked.
 func TestClientCache_SlowLookupDoesNotBlockOtherOrgs(t *testing.T) {
 	fake := newFakeGitHub(map[string]int64{"fast": 1, "slow": 2})
 	release := make(chan struct{})
