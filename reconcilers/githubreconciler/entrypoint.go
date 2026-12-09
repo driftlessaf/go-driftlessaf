@@ -67,6 +67,9 @@ type mainOptions struct {
 	// resolve an org to its GitHub App installation ID (reusing the App's cached
 	// lookup) without constructing a second App. Set by AppMain.
 	installIDFunc func(ctx context.Context, org string) (int64, error)
+	// installRecheckFunc, when set, is attached to the ClientCache beside
+	// installIDFunc (ClientCache.RecheckInstallID). Set by AppMain.
+	installRecheckFunc func(ctx context.Context, org string) (int64, error)
 	// wrapTransport, when set, wraps each GitHub client's authenticated
 	// transport. Set by WithConditionalRequests.
 	wrapTransport func(http.RoundTripper) http.RoundTripper
@@ -88,6 +91,7 @@ type mainOptions struct {
 func newClientCacheFor(mo mainOptions, identity string) *ClientCache {
 	cc := NewClientCache(mo.tsff(identity), mo.clientCacheOpts...)
 	cc.installIDFunc = mo.installIDFunc
+	cc.installRecheckFunc = mo.installRecheckFunc
 	cc.wrapTransport = mo.wrapTransport
 	return cc
 }
@@ -224,23 +228,37 @@ func AppMain[T any](ctx context.Context, f Functor[T], opts ...MainOption) error
 		return fmt.Errorf("create GitHub App: %w", err)
 	}
 
-	return Main(ctx, f, append(opts,
+	return Main(ctx, f, append(opts, appMainOptions(app, appEnv.AppID)...)...)
+}
+
+// appMainOptions are the options AppMain appends to the caller's to serve
+// with app. They run after the caller's.
+func appMainOptions(app *App, appID int64) []MainOption {
+	return []MainOption{
 		WithTokenSourceFuncFactory(func(_ string) TokenSourceFunc {
 			return app.TokenSourceFunc()
 		}),
-		// Expose the App's cached installation-ID lookup on the ClientCache so
-		// reconcilers can resolve org -> installation ID without building a
-		// second App (the token minting already primes this cache).
-		func(o *mainOptions) { o.installIDFunc = app.LookupInstallID },
+		withAppInstallIDs(app),
 		// Prepend rather than append: attribution goes outermost so every
 		// layer below it — caller middleware included — reconciles on a
 		// context whose GitHub calls carry the app_id/installation_id labels.
 		// This option runs after the caller's (AppMain appends its own opts),
 		// so the caller's layers are already present to be wrapped.
 		func(o *mainOptions) {
-			o.middleware = append([]Middleware{appAttribution(appEnv.AppID, app.LookupInstallID)}, o.middleware...)
+			o.middleware = append([]Middleware{appAttribution(appID, app.LookupInstallID)}, o.middleware...)
 		},
-	)...)
+	}
+}
+
+// withAppInstallIDs exposes app's cached installation-ID lookup and its
+// recheck on the ClientCache, so reconcilers can resolve org -> installation
+// ID without building a second App (the token minting already primes this
+// cache).
+func withAppInstallIDs(app *App) MainOption {
+	return func(o *mainOptions) {
+		o.installIDFunc = app.LookupInstallID
+		o.installRecheckFunc = app.RecheckInstallID
+	}
 }
 
 // newAppFor builds AppMain's App, applying the App options among opts. It

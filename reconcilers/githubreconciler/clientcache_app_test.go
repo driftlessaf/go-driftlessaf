@@ -1035,3 +1035,217 @@ func TestAppTokenSourceRemintInterval(t *testing.T) {
 		}
 	})
 }
+
+// A reinstall nothing mints against leaves LookupInstallID on the old ID;
+// RecheckInstallID finds the new one once the recheck interval since the
+// ID was last confirmed has passed, and LookupInstallID serves it from then
+// on. Inside the interval a recheck asks GitHub nothing.
+func TestApp_RecheckInstallIDAfterReinstall(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fake := newFakeGitHub(map[string]int64{"acme": 1})
+		const interval = 3 * time.Minute
+		app := newTestApp(t, handlerTransport{fake}, "http://github.test", WithInstallRecheckInterval(interval))
+		ctx := t.Context()
+
+		if id, err := app.LookupInstallID(ctx, "acme"); err != nil || id != 1 {
+			t.Fatalf("LookupInstallID: got = (%d, %v), want = (1, nil)", id, err)
+		}
+		fake.setInstall("acme", 2)
+
+		if id, err := app.LookupInstallID(ctx, "acme"); err != nil || id != 1 {
+			t.Fatalf("LookupInstallID after the reinstall: got = (%d, %v), want the cached (1, nil)", id, err)
+		}
+		time.Sleep(interval - time.Second)
+		if id, err := app.RecheckInstallID(ctx, "acme"); err != nil || id != 1 {
+			t.Fatalf("RecheckInstallID inside the interval: got = (%d, %v), want = (1, nil)", id, err)
+		}
+		if got := fake.lookups("acme"); got != 1 {
+			t.Fatalf("lookups inside the interval: got = %d, want = 1", got)
+		}
+
+		time.Sleep(2 * time.Second)
+		if id, err := app.RecheckInstallID(ctx, "acme"); err != nil || id != 2 {
+			t.Fatalf("RecheckInstallID after the interval: got = (%d, %v), want = (2, nil)", id, err)
+		}
+		if id, err := app.LookupInstallID(ctx, "acme"); err != nil || id != 2 {
+			t.Fatalf("LookupInstallID after the recheck: got = (%d, %v), want = (2, nil)", id, err)
+		}
+		if id, err := app.RecheckInstallID(ctx, "acme"); err != nil || id != 2 {
+			t.Fatalf("RecheckInstallID just after a recheck: got = (%d, %v), want = (2, nil)", id, err)
+		}
+		if got := fake.lookups("acme"); got != 2 {
+			t.Errorf("lookups: got = %d, want = 2 (one recheck reached GitHub)", got)
+		}
+	})
+}
+
+// A recheck that finds the App uninstalled drops the cached ID, so
+// LookupInstallID stops serving it.
+func TestApp_RecheckInstallIDAfterUninstall(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fake := newFakeGitHub(map[string]int64{"acme": 1})
+		app := newTestApp(t, handlerTransport{fake}, "http://github.test")
+		ctx := t.Context()
+
+		if _, err := app.LookupInstallID(ctx, "acme"); err != nil {
+			t.Fatalf("LookupInstallID: %v", err)
+		}
+		fake.uninstall("acme")
+		time.Sleep(DefaultInstallRecheckInterval)
+
+		if _, err := app.RecheckInstallID(ctx, "acme"); !errors.Is(err, ErrNoInstallation) {
+			t.Fatalf("RecheckInstallID: got = %v, want = %v", err, ErrNoInstallation)
+		}
+		if _, err := app.LookupInstallID(ctx, "acme"); !errors.Is(err, ErrNoInstallation) {
+			t.Fatalf("LookupInstallID after the recheck: got = %v, want = %v", err, ErrNoInstallation)
+		}
+	})
+}
+
+// A recheck that finds a new installation drops the org's clients bound to
+// the old one, so the next Get mints on the new installation, and leaves
+// other orgs' clients alone.
+func TestClientCache_RecheckInstallIDEvictsOldInstallation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fake := newFakeGitHub(map[string]int64{"initech": 1, "other": 9})
+		ctx, cc, _ := newInProcessAppCache(t, fake)
+
+		before, err := cc.Get(ctx, "initech", "repo")
+		if err != nil {
+			t.Fatalf("Get: %v", err)
+		}
+		other, err := cc.Get(ctx, "other", "repo")
+		if err != nil {
+			t.Fatalf("Get(other): %v", err)
+		}
+		fake.setInstall("initech", 2)
+		time.Sleep(DefaultInstallRecheckInterval)
+
+		if id, err := cc.RecheckInstallID(ctx, "initech"); err != nil || id != 2 {
+			t.Fatalf("RecheckInstallID: got = (%d, %v), want = (2, nil)", id, err)
+		}
+		after, err := cc.Get(ctx, "initech", "repo")
+		if err != nil {
+			t.Fatalf("Get after the recheck: %v", err)
+		}
+		if after == before {
+			t.Error("Get after the recheck: got the client bound to the old installation")
+		}
+		if _, _, err := after.Repositories.Get(ctx, "initech", "repo"); err != nil {
+			t.Errorf("call on the new installation: %v", err)
+		}
+		if got, err := cc.Get(ctx, "other", "repo"); err != nil || got != other {
+			t.Errorf("another org's client was dropped (err=%v)", err)
+		}
+	})
+}
+
+// A ClientCache not built by AppMain has no App to recheck with.
+func TestClientCache_RecheckInstallIDUnconfigured(t *testing.T) {
+	cc := NewClientCache(func(context.Context, string, string) (oauth2.TokenSource, error) { return nil, nil })
+	if _, err := cc.RecheckInstallID(t.Context(), "acme"); err == nil {
+		t.Error("RecheckInstallID: got nil error, want one")
+	}
+}
+
+// A recheck that fails for a reason other than ErrNoInstallation is not
+// retried against GitHub until the recheck interval has passed: inside it a
+// recheck returns the failure without a request, so a degraded GitHub costs
+// one lookup per owner per interval. LookupInstallID keeps serving the
+// cached ID meanwhile.
+func TestApp_RecheckInstallIDFailureCooldown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fake := newFakeGitHub(map[string]int64{"acme": 1})
+		const interval = 3 * time.Minute
+		app := newTestApp(t, handlerTransport{fake}, "http://github.test", WithInstallRecheckInterval(interval))
+		ctx := t.Context()
+
+		if _, err := app.LookupInstallID(ctx, "acme"); err != nil {
+			t.Fatalf("LookupInstallID: %v", err)
+		}
+		time.Sleep(interval)
+		fake.mu.Lock()
+		fake.lookupStatus = http.StatusBadGateway
+		fake.mu.Unlock()
+
+		for i := range 3 {
+			if _, err := app.RecheckInstallID(ctx, "acme"); err == nil || errors.Is(err, ErrNoInstallation) {
+				t.Fatalf("RecheckInstallID %d during the outage: got = %v, want a non-ErrNoInstallation error", i, err)
+			}
+			time.Sleep(time.Second)
+		}
+		if got := fake.lookups("acme"); got != 2 {
+			t.Fatalf("lookups during the outage: got = %d, want = 2 (one failed recheck reached GitHub)", got)
+		}
+		if id, err := app.LookupInstallID(ctx, "acme"); err != nil || id != 1 {
+			t.Fatalf("LookupInstallID during the outage: got = (%d, %v), want the cached (1, nil)", id, err)
+		}
+
+		fake.mu.Lock()
+		fake.lookupStatus = 0
+		fake.mu.Unlock()
+		fake.setInstall("acme", 2)
+		time.Sleep(interval)
+		if id, err := app.RecheckInstallID(ctx, "acme"); err != nil || id != 2 {
+			t.Fatalf("RecheckInstallID after the interval: got = (%d, %v), want = (2, nil)", id, err)
+		}
+		if got := fake.lookups("acme"); got != 3 {
+			t.Errorf("lookups: got = %d, want = 3", got)
+		}
+	})
+}
+
+// The ClientCache AppMain hands its functor rechecks installations through
+// the App: AppMain's own options, not a hand-built cache.
+func TestAppMainOptionsWireRecheck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fake := newFakeGitHub(map[string]int64{"acme": 1})
+		app := newTestApp(t, handlerTransport{fake}, "http://github.test")
+		var mo mainOptions
+		for _, opt := range appMainOptions(app, 210473) {
+			opt(&mo)
+		}
+		cc := newClientCacheFor(mo, "test")
+
+		if id, err := cc.LookupInstallID(t.Context(), "acme"); err != nil || id != 1 {
+			t.Fatalf("LookupInstallID: got = (%d, %v), want = (1, nil)", id, err)
+		}
+		fake.setInstall("acme", 2)
+		time.Sleep(DefaultInstallRecheckInterval)
+		if id, err := cc.RecheckInstallID(t.Context(), "acme"); err != nil || id != 2 {
+			t.Fatalf("RecheckInstallID: got = (%d, %v), want = (2, nil)", id, err)
+		}
+	})
+}
+
+// A recheck for an owner with no cached ID serves a remembered
+// ErrNoInstallation inside the negative TTL without asking GitHub, and asks
+// again once it has passed.
+func TestApp_RecheckInstallIDNegativeCache(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fake := newFakeGitHub(map[string]int64{})
+		app := newTestApp(t, handlerTransport{fake}, "http://github.test")
+		ctx := t.Context()
+
+		if _, err := app.LookupInstallID(ctx, "acme"); !errors.Is(err, ErrNoInstallation) {
+			t.Fatalf("LookupInstallID: got = %v, want = %v", err, ErrNoInstallation)
+		}
+		first := fake.lookups("acme") // the org and the user endpoint
+		time.Sleep(DefaultInstallLookupNegativeTTL - time.Second)
+		if _, err := app.RecheckInstallID(ctx, "acme"); !errors.Is(err, ErrNoInstallation) {
+			t.Fatalf("RecheckInstallID inside the negative TTL: got = %v, want = %v", err, ErrNoInstallation)
+		}
+		if got := fake.lookups("acme"); got != first {
+			t.Fatalf("lookups inside the negative TTL: got = %d, want = %d", got, first)
+		}
+
+		fake.setInstall("acme", 7)
+		time.Sleep(2 * time.Second)
+		if id, err := app.RecheckInstallID(ctx, "acme"); err != nil || id != 7 {
+			t.Fatalf("RecheckInstallID after the negative TTL: got = (%d, %v), want = (7, nil)", id, err)
+		}
+		if got := fake.lookups("acme"); got <= first {
+			t.Errorf("lookups after the negative TTL: got = %d, want more than %d", got, first)
+		}
+	})
+}

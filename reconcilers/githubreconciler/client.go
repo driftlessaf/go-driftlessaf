@@ -108,6 +108,10 @@ type ClientCache struct {
 	// cached.
 	installIDFunc func(ctx context.Context, org string) (int64, error)
 
+	// installRecheckFunc asks GitHub for an org's installation ID again (the
+	// App's RecheckInstallID). Set by AppMain alongside installIDFunc.
+	installRecheckFunc func(ctx context.Context, org string) (int64, error)
+
 	// wrapTransport, when set, wraps each client's authenticated transport
 	// before the client is built. Set by WithConditionalRequests; nil leaves
 	// the transport as it was.
@@ -160,6 +164,28 @@ func (cc *ClientCache) LookupInstallID(ctx context.Context, org string) (int64, 
 		return 0, fmt.Errorf("installation ID lookup is not configured: the client cache was not created from a GitHub App entrypoint")
 	}
 	return cc.installIDFunc(ctx, org)
+}
+
+// RecheckInstallID returns org's GitHub App installation ID as GitHub gives
+// it now, unless GitHub gave the cached ID recently (see
+// App.RecheckInstallID), and drops org's cached clients and token sources
+// bound to any other installation. Use it when the cached ID is in doubt and
+// nothing will mint against it: a caller that refuses an owner from its ID
+// alone never learns of a reinstall otherwise. It returns an error when the
+// cache was not created from a GitHub App entrypoint (AppMain).
+func (cc *ClientCache) RecheckInstallID(ctx context.Context, org string) (int64, error) {
+	if cc.installRecheckFunc == nil {
+		return 0, fmt.Errorf("installation ID recheck is not configured: the client cache was not created from a GitHub App entrypoint")
+	}
+	id, err := cc.installRecheckFunc(ctx, org)
+	if err != nil {
+		return 0, err
+	}
+	prefix := strings.ToLower(org) + "/"
+	cc.entries.removeIf(func(key string, e *cacheEntry) bool {
+		return strings.HasPrefix(key, prefix) && e.installID != 0 && e.installID != id
+	})
+	return id, nil
 }
 
 // Get returns a GitHub client for the given org/repo, creating one if needed.

@@ -39,9 +39,11 @@ type App struct {
 	// cache holds resolved installation IDs. It only ever holds orgs the App
 	// is installed on, so it is bounded by the App's installation count and
 	// needs no LRU. An entry is dropped when minting a token against it
-	// answers 404 (see forgetInstallID), which is how a reinstall is picked up.
+	// answers 404 (see forgetInstallID), which is how a reinstall is picked up
+	// by a caller that mints; RecheckInstallID is how one that does not mint
+	// picks it up.
 	mu    sync.RWMutex
-	cache map[string]int64
+	cache map[string]installEntry
 
 	// negative remembers owners GitHub says the App is not installed on
 	// (ErrNoInstallation) for negativeTTL, so a stream of events for such an
@@ -52,8 +54,9 @@ type App struct {
 	negative *lruCache[string, negativeLookup]
 	sf       singleflight.Group
 
-	lookupTimeout time.Duration
-	negativeTTL   time.Duration
+	lookupTimeout   time.Duration
+	negativeTTL     time.Duration
+	recheckInterval time.Duration
 
 	// permissions, when set, is the exact permission set every installation
 	// token is minted with (see WithInstallationPermissions).
@@ -64,6 +67,15 @@ type App struct {
 // reports that the App has no installation on the owner, as an organization
 // or as a user. Callers may test for it with errors.Is.
 var ErrNoInstallation = errors.New("no GitHub App installation")
+
+// installEntry is a cached installation ID and when GitHub was last asked
+// for it. failed is that request's error when it failed for a reason other
+// than ErrNoInstallation; the cached ID is still GitHub's last answer.
+type installEntry struct {
+	id      int64
+	checked time.Time
+	failed  error
+}
 
 // negativeLookup is a remembered ErrNoInstallation answer.
 type negativeLookup struct {
@@ -84,6 +96,13 @@ const (
 	// events for an owner the App is not installed on costs one lookup.
 	DefaultInstallLookupNegativeTTL = 30 * time.Second
 
+	// DefaultInstallRecheckInterval is how long after GitHub was last asked
+	// for an owner's installation ID RecheckInstallID answers without asking
+	// again, whether that request succeeded or failed. It bounds the App-JWT
+	// calls a stream of rechecks for one owner costs, outage or not, and is
+	// the longest a recheck can serve an ID a reinstall has replaced.
+	DefaultInstallRecheckInterval = 5 * time.Minute
+
 	// negativeLookupEntries bounds the failed-lookup cache. Owners come from
 	// workqueue keys, so the set is not bounded by the installation count.
 	negativeLookupEntries = 1024
@@ -102,6 +121,12 @@ func WithInstallLookupTimeout(d time.Duration) AppOption {
 // non-positive value keeps the default.
 func WithInstallLookupNegativeTTL(d time.Duration) AppOption {
 	return func(a *App) { a.negativeTTL = cmp.Or(max(d, 0), DefaultInstallLookupNegativeTTL) }
+}
+
+// WithInstallRecheckInterval overrides DefaultInstallRecheckInterval. A
+// non-positive value keeps the default.
+func WithInstallRecheckInterval(d time.Duration) AppOption {
+	return func(a *App) { a.recheckInterval = cmp.Or(max(d, 0), DefaultInstallRecheckInterval) }
 }
 
 // WithInstallationPermissions makes every installation token the App mints
@@ -147,13 +172,14 @@ func newApp(appID int64, signer ghinstallation.Signer, tr http.RoundTripper, bas
 		return nil, fmt.Errorf("create github client: %w", err)
 	}
 	a := &App{
-		atr:           atr,
-		signer:        signer,
-		client:        client,
-		cache:         make(map[string]int64),
-		negative:      newLRU[string, negativeLookup](negativeLookupEntries),
-		lookupTimeout: DefaultInstallLookupTimeout,
-		negativeTTL:   DefaultInstallLookupNegativeTTL,
+		atr:             atr,
+		signer:          signer,
+		client:          client,
+		cache:           make(map[string]installEntry),
+		negative:        newLRU[string, negativeLookup](negativeLookupEntries),
+		lookupTimeout:   DefaultInstallLookupTimeout,
+		negativeTTL:     DefaultInstallLookupNegativeTTL,
+		recheckInterval: DefaultInstallRecheckInterval,
 	}
 	for _, opt := range opts {
 		opt(a)
@@ -190,7 +216,8 @@ func (a *App) Client() *github.Client {
 // spelling of one shares a cache entry; a string that is not a GitHub login
 // is ErrNoInstallation without a request. Results are cached for the lifetime of the
 // App, until minting a token against the cached ID answers 404 (the App was
-// uninstalled, or reinstalled under a new ID). When GitHub reports no
+// uninstalled, or reinstalled under a new ID) or RecheckInstallID gets
+// another answer. When GitHub reports no
 // installation the error wraps ErrNoInstallation and is remembered for the
 // negative TTL; other failures are not remembered. Concurrent lookups for the
 // same org are coalesced into one.
@@ -209,10 +236,10 @@ func (a *App) LookupInstallID(ctx context.Context, org string) (int64, error) {
 	key := strings.ToLower(org)
 
 	a.mu.RLock()
-	id, ok := a.cache[key]
+	e, ok := a.cache[key]
 	a.mu.RUnlock()
 	if ok {
-		return id, nil
+		return e.id, nil
 	}
 	if neg, ok := a.negative.get(key); ok {
 		if time.Now().Before(neg.expires) {
@@ -220,7 +247,51 @@ func (a *App) LookupInstallID(ctx context.Context, org string) (int64, error) {
 		}
 		a.negative.remove(key)
 	}
+	return a.lookup(ctx, org, key)
+}
 
+// RecheckInstallID is LookupInstallID for a caller with reason to doubt the
+// cached ID: it asks GitHub again unless GitHub was asked within the recheck
+// interval (WithInstallRecheckInterval), and caches what GitHub answers. An
+// ErrNoInstallation answer drops the cached ID. When the last request failed
+// otherwise (a 5xx, a timeout), a recheck inside the interval returns that
+// error rather than the cached ID, so the caller can tell the ID was not
+// confirmed and retry later.
+//
+// A reinstall is otherwise noticed only when a mint against the old ID
+// answers 404. A caller that decides from the ID without minting, such as
+// an admission gate that refuses an owner before fetching it a client,
+// never mints for the owner, so the old ID would stay cached for the life
+// of the process.
+func (a *App) RecheckInstallID(ctx context.Context, org string) (int64, error) {
+	if !validOwner(org) {
+		return 0, fmt.Errorf("%w for %q: not a valid GitHub login", ErrNoInstallation, org)
+	}
+	key := strings.ToLower(org)
+
+	a.mu.RLock()
+	e, ok := a.cache[key]
+	a.mu.RUnlock()
+	if ok && time.Since(e.checked) < a.recheckInterval {
+		if e.failed != nil {
+			return 0, e.failed
+		}
+		return e.id, nil
+	}
+	if !ok {
+		if neg, ok := a.negative.get(key); ok && time.Now().Before(neg.expires) {
+			return 0, neg.err
+		}
+	}
+	return a.lookup(ctx, org, key)
+}
+
+// lookup asks GitHub for org's installation, coalesced per key, and records
+// the answer: an ID in the cache, or ErrNoInstallation in the negative
+// cache, with any cached ID dropped. Any other failure is recorded on the
+// cached entry, if there is one, so RecheckInstallID does not ask again
+// inside the recheck interval.
+func (a *App) lookup(ctx context.Context, org, key string) (int64, error) {
 	ch := a.sf.DoChan(key, func() (any, error) {
 		lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.lookupTimeout)
 		defer cancel()
@@ -228,12 +299,23 @@ func (a *App) LookupInstallID(ctx context.Context, org string) (int64, error) {
 		if err != nil {
 			if errors.Is(err, ErrNoInstallation) {
 				a.negative.add(key, negativeLookup{err: err, expires: time.Now().Add(a.negativeTTL)})
+				a.mu.Lock()
+				delete(a.cache, key)
+				a.mu.Unlock()
+				return nil, err
 			}
+			a.mu.Lock()
+			if e, ok := a.cache[key]; ok {
+				e.checked, e.failed = time.Now(), err
+				a.cache[key] = e
+			}
+			a.mu.Unlock()
 			return nil, err
 		}
 		a.mu.Lock()
-		a.cache[key] = id
+		a.cache[key] = installEntry{id: id, checked: time.Now()}
 		a.mu.Unlock()
+		a.negative.remove(key)
 		return id, nil
 	})
 	select {
@@ -255,7 +337,7 @@ func (a *App) forgetInstallID(org string, id int64) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	key := strings.ToLower(org)
-	if cached, ok := a.cache[key]; ok && cached == id {
+	if cached, ok := a.cache[key]; ok && cached.id == id {
 		delete(a.cache, key)
 	}
 }

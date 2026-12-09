@@ -117,6 +117,13 @@ func (f *fakeGitHub) setInstall(org string, id int64) {
 	f.orgs[strings.ToLower(org)] = id
 }
 
+// uninstall removes the App from organization org.
+func (f *fakeGitHub) uninstall(org string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.orgs, strings.ToLower(org))
+}
+
 func (f *fakeGitHub) lookups(owner string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -307,13 +314,14 @@ func newTestAppCache(t *testing.T, fake *fakeGitHub) *ClientCache {
 		t.Fatalf("parsing fake URL: %v", err)
 	}
 	app := newTestApp(t, srv.Client().Transport, srv.URL)
-	return newClientCacheFor(mainOptions{
-		tsff:          func(string) TokenSourceFunc { return app.TokenSourceFunc() },
-		installIDFunc: app.LookupInstallID,
+	mo := mainOptions{
+		tsff: func(string) TokenSourceFunc { return app.TokenSourceFunc() },
 		wrapTransport: func(base http.RoundTripper) http.RoundTripper {
 			return redirectTransport{base: base, target: target}
 		},
-	}, "test")
+	}
+	withAppInstallIDs(app)(&mo)
+	return newClientCacheFor(mo, "test")
 }
 
 // redirectTransport sends every request to target's host.
@@ -336,9 +344,8 @@ func newInProcessAppCache(t *testing.T, fake *fakeGitHub, opts ...AppOption) (co
 	t.Helper()
 	tr := handlerTransport{fake}
 	app := newTestApp(t, tr, "http://github.test", opts...)
-	cc := newClientCacheFor(mainOptions{
-		tsff:          func(string) TokenSourceFunc { return app.TokenSourceFunc() },
-		installIDFunc: app.LookupInstallID,
-	}, "test")
+	mo := mainOptions{tsff: func(string) TokenSourceFunc { return app.TokenSourceFunc() }}
+	withAppInstallIDs(app)(&mo)
+	cc := newClientCacheFor(mo, "test")
 	return context.WithValue(t.Context(), oauth2.HTTPClient, &http.Client{Transport: tr}), cc, app
 }
