@@ -279,6 +279,18 @@ func WithDeleteBranchOnClose[T any](del bool) Option[T] {
 	}
 }
 
+// WithClosedLabel makes CloseAnyOutstanding put ClosedLabel on a PR before it
+// closes it, so a reader of a closed PR can tell a close this bot made from a
+// close by a person or another automation. A failed close that leaves the PR
+// open takes the label off again, best effort, and so does the next session
+// that finds an open PR with the label, which covers a PR a person reopened.
+// Off by default.
+func WithClosedLabel[T any]() Option[T] {
+	return func(cm *CM[T]) {
+		cm.addClosedLabel = true
+	}
+}
+
 // WithTrustedReviewAuthors extends the trusted set with GitHub login names
 // whose review comments and review bodies are consumed regardless of author
 // association. A comment or review is trusted when its association is one of
@@ -411,6 +423,7 @@ type CM[T any] struct {
 	maxBudgetResets               int
 	closeOnEmptyDiff              bool
 	deleteBranchOnClose           bool
+	addClosedLabel                bool
 	managedLabels                 []string
 	traceDashboardURL             string
 	// trustedReviewAuthors are GitHub login names trusted regardless of
@@ -703,6 +716,13 @@ func New[T any](identity string, titleTemplate *template.Template, bodyTemplate 
 	return cm, nil
 }
 
+// ClosedLabel returns the label WithClosedLabel puts on a PR this identity
+// closes. It needs no session, so a reader of an already closed PR, which
+// NewSession no longer finds, can still match it.
+func (cm *CM[T]) ClosedLabel() string {
+	return NormalizeLabel(cm.identity + closedLabelSuffix)
+}
+
 // Extract returns the embedded data from a PR body. Use when you have the
 // body bytes (e.g. from go-github's PullRequests.Get) but no Session — for
 // example, when an out-of-band trigger (PR webhook, CI status event) hands
@@ -945,7 +965,7 @@ func (cm *CM[T]) NewSession(
 		}
 	}
 
-	return &Session[T]{
+	s := &Session[T]{
 		manager:       cm,
 		client:        client,
 		gqlClient:     gqlClient,
@@ -972,7 +992,15 @@ func (cm *CM[T]) NewSession(
 		conversationByID:           conversationByID,
 		reviewBodies:               reviewBodies,
 		threads:                    &threadActions{},
-	}, nil
+	}
+	// The closed label is right only on a PR this bot closed. An open PR
+	// carries it after a close that failed without GitHub refusing it, or
+	// after a person reopened the PR; left on, it would make a later close
+	// by someone else read as this bot's.
+	if cm.addClosedLabel && slices.Contains(prLabels, cm.ClosedLabel()) {
+		s.removeClosedLabel(ctx)
+	}
+	return s, nil
 }
 
 // collectThreadFindings extracts findings from unresolved review threads.

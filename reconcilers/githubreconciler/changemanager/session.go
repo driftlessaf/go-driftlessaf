@@ -309,6 +309,7 @@ const (
 	turnLimitLabelSuffix      = "/turn-limit"
 	readyForReviewLabelSuffix = "/ready-for-review"
 	gaveUpLabelSuffix         = "/too-hard-need-human"
+	closedLabelSuffix         = "/closed-by-bot"
 )
 
 func (s *Session[T]) turnLimitLabel() string {
@@ -734,6 +735,14 @@ func (s *Session[T]) ReplaceLabels(ctx context.Context, labels []string, prefixe
 // skip label, or its head is not this session's branch in this repository. A
 // failed branch deletion is logged, not returned.
 // If message is non-empty, it posts the message as a comment before closing.
+// With WithClosedLabel, it first adds the CM's ClosedLabel, and returns
+// without commenting or closing when it cannot: a PR this bot closed must
+// never be closed without the label, or a reader would take the close for
+// someone else's. When the label or the comment fails, or GitHub refuses the
+// close with a 4xx, it takes the label off again, best effort, so a later
+// close by someone else is not read as this bot's. A close that fails any
+// other way, a rate limit included, keeps the label: GitHub may have carried
+// it out, or the removal could not be sent.
 // This is a no-op if no PR exists.
 func (s *Session[T]) CloseAnyOutstanding(ctx context.Context, message string) error {
 	if s.prNumber == 0 {
@@ -742,11 +751,26 @@ func (s *Session[T]) CloseAnyOutstanding(ctx context.Context, message string) er
 
 	clog.InfoContextf(ctx, "Closing PR #%d", s.prNumber)
 
+	// Added even when the cached labels list it: someone may have removed it
+	// since the session read them, and adding a present label is a no-op.
+	if s.manager.addClosedLabel {
+		label := s.manager.ClosedLabel()
+		if _, _, err := s.client.Issues.AddLabelsToIssue(ctx, s.owner, s.repo, s.prNumber, []string{label}); err != nil {
+			// The call can fail after GitHub added the label.
+			s.removeClosedLabel(ctx)
+			return fmt.Errorf("labeling pull request as closed by this bot: %w", err)
+		}
+		if !slices.Contains(s.prLabels, label) {
+			s.prLabels = append(s.prLabels, label)
+		}
+	}
+
 	// Post message as a comment if provided
 	if message != "" {
 		if _, _, err := s.client.Issues.CreateComment(ctx, s.owner, s.repo, s.prNumber, &github.IssueComment{
 			Body: new(message),
 		}); err != nil {
+			s.removeClosedLabel(ctx)
 			return fmt.Errorf("posting comment: %w", err)
 		}
 	}
@@ -755,6 +779,15 @@ func (s *Session[T]) CloseAnyOutstanding(ctx context.Context, message string) er
 		State: new("closed"),
 	})
 	if err != nil {
+		// A close GitHub refused left the PR open. Any other failure may
+		// come after GitHub closed it, and a read of the PR's state can lag,
+		// so the label stays, as it does under a rate limit: a wrong label on
+		// an open PR comes off in the next session, and a label taken off a
+		// PR this bot closed never comes back, since NewSession finds only
+		// open PRs.
+		if closeRefused(err) {
+			s.removeClosedLabel(ctx)
+		}
 		return fmt.Errorf("closing pull request: %w", err)
 	}
 
@@ -762,6 +795,30 @@ func (s *Session[T]) CloseAnyOutstanding(ctx context.Context, message string) er
 		s.deleteClosedHeadBranch(ctx, pr)
 	}
 	return nil
+}
+
+// removeClosedLabel takes the closed label off an open PR. Best effort: on
+// failure the PR keeps the label until a later session removes it, and a close
+// by someone else before then reads as this bot's.
+func (s *Session[T]) removeClosedLabel(ctx context.Context) {
+	if !s.manager.addClosedLabel {
+		return
+	}
+	label := s.manager.ClosedLabel()
+	rmCtx, cancel := cleanupContext(ctx)
+	defer cancel()
+	if _, err := s.client.Issues.RemoveLabelForIssue(rmCtx, s.owner, s.repo, s.prNumber, label); err != nil {
+		clog.WarnContextf(ctx, "PR #%d stays open with %s: %v", s.prNumber, label, err)
+		return
+	}
+	s.prLabels = slices.DeleteFunc(s.prLabels, func(l string) bool { return l == label })
+}
+
+// cleanupContext is for the calls that tidy up after a failed close. They
+// outlive the reconcile's cancellation, because the failure that led to them
+// may be its deadline, but a stalled GitHub must not hang the reconcile.
+func cleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 }
 
 // deleteClosedHeadBranch deletes the head branch of pr, which has just been
@@ -798,6 +855,17 @@ func (s *Session[T]) deleteClosedHeadBranch(ctx context.Context, pr *github.Pull
 		return
 	}
 	clog.InfoContextf(ctx, "Deleted branch %s of closed PR #%d", s.branchName, s.prNumber)
+}
+
+// closeRefused reports whether err is GitHub refusing a request with a 4xx
+// status, so the request changed nothing and the label can come off. A rate
+// limit is not one: the client refuses every request until the limit
+// resets, the label's removal included, so the label stays and the run's
+// retry closes the PR.
+func closeRefused(err error) bool {
+	ge, ok := errors.AsType[*github.ErrorResponse](err)
+	return ok && ge.Response != nil &&
+		ge.Response.StatusCode >= http.StatusBadRequest && ge.Response.StatusCode < http.StatusInternalServerError
 }
 
 // refAlreadyGone reports whether a DeleteRef error means the ref does not
