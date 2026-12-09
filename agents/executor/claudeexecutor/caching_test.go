@@ -36,10 +36,7 @@ func TestExecutorPromptCaching(t *testing.T) {
 	ctx := liveTestContext(t, liveTestTimeout)
 	projectID := detectProjectID(ctx, t)
 
-	const (
-		region = "global"
-		model  = "claude-sonnet-4-5@20250929"
-	)
+	const region = "global"
 
 	client := anthropic.NewClient(
 		vertex.WithGoogleAuth(ctx, region, projectID, "https://www.googleapis.com/auth/cloud-platform"),
@@ -66,7 +63,7 @@ You MUST call the calculator tool. Then respond with JSON: {"answer": "<number>"
 	exec, err := claudeexecutor.New[*simpleRequest, *simpleResponse](
 		client,
 		prompt,
-		claudeexecutor.WithModel[*simpleRequest, *simpleResponse](model),
+		claudeexecutor.WithModel[*simpleRequest, *simpleResponse](liveSonnetModel),
 		claudeexecutor.WithSystemInstructions[*simpleRequest, *simpleResponse](systemInstructions),
 	)
 	if err != nil {
@@ -243,10 +240,7 @@ func TestExecutorCacheTTLSurvivesLongTurn(t *testing.T) {
 	ctx := liveTestContext(t, longTurnGap+liveTestTimeout)
 	projectID := detectProjectID(ctx, t)
 
-	const (
-		region = "global"
-		model  = "claude-sonnet-4-5@20250929"
-	)
+	const region = "global"
 	client := anthropic.NewClient(
 		vertex.WithGoogleAuth(ctx, region, projectID, "https://www.googleapis.com/auth/cloud-platform"),
 	)
@@ -278,7 +272,7 @@ func TestExecutorCacheTTLSurvivesLongTurn(t *testing.T) {
 			}
 			exec, err := claudeexecutor.New[errCapRequest, errCapResponse](
 				client, prompt,
-				claudeexecutor.WithModel[errCapRequest, errCapResponse](model),
+				claudeexecutor.WithModel[errCapRequest, errCapResponse](liveSonnetModel),
 				claudeexecutor.WithSystemInstructions[errCapRequest, errCapResponse](system),
 				claudeexecutor.WithCacheTTL[errCapRequest, errCapResponse](tc.ttl),
 			)

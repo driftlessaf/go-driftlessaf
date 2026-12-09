@@ -45,6 +45,8 @@ type simpleResponse struct {
 	Reasoning string      `json:"reasoning"`
 }
 
+const liveSonnetModel = "claude-sonnet-4-6"
+
 // liveTestTimeout bounds a test that calls Claude on Vertex AI. A response
 // that stalls mid-stream holds Execute until its context ends: HTTP/2 takes
 // minutes to declare the silent connection lost, and the SDK and the executor
@@ -104,7 +106,7 @@ func TestExecutorWithThinking(t *testing.T) {
 		}{
 			name:     "claude-sonnet-4-thinking",
 			region:   "global",
-			model:    "claude-sonnet-4-5@20250929",
+			model:    liveSonnetModel,
 			thinking: 2048,
 		})
 	}
