@@ -150,10 +150,12 @@ func (t *Transport) RoundTrip(r *http.Request) (*http.Response, error) {
 		return resp, err
 	}
 	if resp.StatusCode != http.StatusNotModified {
-		// The representation moved, or the request failed. Either way the
-		// remembered body no longer describes this URL.
-		t.forget(key)
-		t.remember(key, resp)
+		// A throttle or server error says nothing about the representation.
+		// Keep its validator for recovery; only GitHub's 304 can replay it.
+		if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode < http.StatusInternalServerError {
+			t.forget(key)
+			t.remember(key, resp)
+		}
 		mark(resp, "changed")
 		return resp, nil
 	}

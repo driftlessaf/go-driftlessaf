@@ -6,6 +6,7 @@ SPDX-License-Identifier: Apache-2.0
 package condcache
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -108,6 +109,56 @@ func newOrigin(t *testing.T, o *origin) (*Transport, string) {
 	srv := httptest.NewServer(handlerFor(o))
 	t.Cleanup(srv.Close)
 	return New(srv.Client().Transport), srv.URL + "/resource"
+}
+
+func TestRevalidationSurvivesErrors(t *testing.T) {
+	for _, status := range []int{http.StatusForbidden, http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable} {
+		for _, changed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%d/changed=%t", status, changed), func(t *testing.T) {
+				calls, revalidated := 0, 0
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					calls++
+					if calls > 1 && r.Header.Get("If-None-Match") != `"before"` {
+						t.Errorf("request %d validator: got = %q, want = before", calls, r.Header.Get("If-None-Match"))
+					}
+					if calls == 2 || calls == 3 {
+						w.Header().Set("Retry-After", "60")
+						http.Error(w, "unavailable", status)
+						return
+					}
+					if calls == 4 && !changed && r.Header.Get("If-None-Match") == `"before"` {
+						revalidated++
+						w.WriteHeader(http.StatusNotModified)
+						return
+					}
+					body := "before"
+					if calls == 4 && changed {
+						body = "after"
+					}
+					w.Header().Set("ETag", strconv.Quote(body))
+					fmt.Fprint(w, body)
+				}))
+				t.Cleanup(srv.Close)
+				rt := New(srv.Client().Transport)
+				if got := get(t, rt, srv.URL); got.body != "before" {
+					t.Fatalf("initial body: got = %q, want = before", got.body)
+				}
+				for range 2 {
+					if got := get(t, rt, srv.URL); got.status != status || got.body != "unavailable\n" || got.header.Get("Retry-After") != "60" {
+						t.Fatalf("error response: got = %+v, want the origin's error and retry delay", got)
+					}
+				}
+				got := get(t, rt, srv.URL)
+				want, hits := "before", 1
+				if changed {
+					want, hits = "after", 0
+				}
+				if got.status != http.StatusOK || got.body != want || revalidated != hits {
+					t.Errorf("recovery: got = %+v with %d revalidations, want = %q with %d", got, revalidated, want, hits)
+				}
+			})
+		}
+	}
 }
 
 // TestRevalidatedReadCostsNoQuota is the whole point: a repeated read of an
