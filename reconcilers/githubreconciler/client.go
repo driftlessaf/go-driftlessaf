@@ -59,13 +59,23 @@ const DefaultClientCacheSize = 512
 type ClientCacheOption func(*clientCacheOptions)
 
 type clientCacheOptions struct {
-	size int
+	size             int
+	requestTransport func(http.RoundTripper) http.RoundTripper
 }
 
 // WithClientCacheSize overrides DefaultClientCacheSize. A non-positive size
 // keeps the default.
 func WithClientCacheSize(n int) ClientCacheOption {
 	return func(o *clientCacheOptions) { o.size = cmp.Or(max(n, 0), DefaultClientCacheSize) }
+}
+
+// WithRequestTransport wraps each client's authenticated transport, inside
+// its conditional-response cache. A request limiter placed here waits before
+// OAuth selects a token and runs only when a request needs the network.
+// The wrapper may share a budget across clients; it must not share responses
+// across the clients' credential scopes.
+func WithRequestTransport(wrap func(http.RoundTripper) http.RoundTripper) ClientCacheOption {
+	return func(o *clientCacheOptions) { o.requestTransport = wrap }
 }
 
 // ClientCache manages GitHub clients for multiple org/repo combinations. It is
@@ -76,9 +86,10 @@ func WithClientCacheSize(n int) ClientCacheOption {
 // for that org. Each caller waits on its own ctx: a caller whose ctx ends
 // first gets ctx.Err(), and the creation carries on for the others.
 type ClientCache struct {
-	tokenSourceFunc TokenSourceFunc
-	entries         *lruCache[string, *cacheEntry]
-	sf              singleflight.Group
+	requestTransport func(http.RoundTripper) http.RoundTripper
+	tokenSourceFunc  TokenSourceFunc
+	entries          *lruCache[string, *cacheEntry]
+	sf               singleflight.Group
 	// seq stamps each entry at creation. An eviction for an entry whose
 	// installation ID is unknown removes only entries at or below its stamp
 	// (see cacheEntry.staleAfter).
@@ -127,8 +138,9 @@ func NewClientCache(tokenSourceFunc TokenSourceFunc, opts ...ClientCacheOption) 
 		opt(&o)
 	}
 	return &ClientCache{
-		tokenSourceFunc: tokenSourceFunc,
-		entries:         newLRU[string, *cacheEntry](o.size),
+		tokenSourceFunc:  tokenSourceFunc,
+		requestTransport: o.requestTransport,
+		entries:          newLRU[string, *cacheEntry](o.size),
 	}
 }
 
@@ -181,6 +193,9 @@ func (cc *ClientCache) Get(ctx context.Context, org, repo string) (*github.Clien
 		// cache field; that field, not status_code, tells a revalidation hit
 		// from a paid read.
 		transport := installationTransport(ctx, e.tokenSource, func() { cc.evictOrg(org, e.seq, e.installID) })
+		if cc.requestTransport != nil {
+			transport = cc.requestTransport(transport)
+		}
 		if cc.wrapTransport != nil {
 			transport = cc.wrapTransport(transport)
 		}
