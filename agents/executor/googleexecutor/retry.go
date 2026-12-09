@@ -42,19 +42,30 @@ func responseCodeFromError(err error) int {
 	if err == nil {
 		return 0
 	}
-	// The GenAI SDK returns APIError as a value today, while callers may wrap
-	// a pointer themselves. Recognize both shapes before falling back to the
-	// legacy googleapi error used by older clients.
-	if genaiErrPtr, ok := errors.AsType[*genai.APIError](err); ok {
-		return genaiErrPtr.Code
-	}
-	if genaiErr, ok := errors.AsType[genai.APIError](err); ok {
-		return genaiErr.Code
-	}
-	if apiErr, ok := errors.AsType[*googleapi.Error](err); ok {
+	// The legacy googleapi error used by older clients is checked after the
+	// GenAI one. A structured error without a code, such as a body that names only
+	// RESOURCE_EXHAUSTED, is mapped from its status, and from its message
+	// only when it has no status either; a zero code would read as success.
+	if genaiErr, ok := genaiAPIError(err); ok {
+		switch {
+		case genaiErr.Code != 0:
+			return genaiErr.Code
+		case genaiErr.Status != "":
+			return responseCodeFromMessage(genaiErr.Status)
+		}
+	} else if apiErr, ok := errors.AsType[*googleapi.Error](err); ok && apiErr.Code != 0 {
 		return apiErr.Code
 	}
 	return responseCodeFromMessage(err.Error())
+}
+
+// genaiAPIError returns the genai.APIError in err's chain. The GenAI SDK
+// returns it as a value today, while callers may wrap a pointer themselves.
+func genaiAPIError(err error) (genai.APIError, bool) {
+	if ptr, ok := errors.AsType[*genai.APIError](err); ok && ptr != nil {
+		return *ptr, true
+	}
+	return errors.AsType[genai.APIError](err)
 }
 
 // responseCodeFromErrorWithRequestTimeout additionally maps explicitly marked
@@ -169,6 +180,20 @@ func hasVertexVerdict(err error) bool {
 	}
 	_, ok := errors.AsType[*googleapi.Error](err)
 	return ok
+}
+
+// isCapacityRejection reports whether err is Vertex AI refusing a request for
+// capacity: a structured 429 or RESOURCE_EXHAUSTED status. Matching message
+// text alone does not count, so only a provider verdict can trigger a
+// capacity fallback.
+func isCapacityRejection(err error) bool {
+	if apiErr, ok := genaiAPIError(err); ok {
+		return apiErr.Code == http.StatusTooManyRequests || apiErr.Status == "RESOURCE_EXHAUSTED"
+	}
+	if apiErr, ok := errors.AsType[*googleapi.Error](err); ok {
+		return apiErr.Code == http.StatusTooManyRequests
+	}
+	return false
 }
 
 // isCacheRejection reports whether a Caches.Create error is a provider

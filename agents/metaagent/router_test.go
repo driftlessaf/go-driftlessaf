@@ -533,7 +533,7 @@ func TestVertexRoutesCoverAllControlledProtocols(t *testing.T) {
 			t.Errorf("Google client request timeout = %v, want %s", config.HTTPOptions.Timeout, googleRequestTimeout)
 		}
 		return &genai.Client{}, nil
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("newVertexGoogleGenAIAdapter: %v", err)
 	}
@@ -675,7 +675,7 @@ func TestVertexGoogleGenAIRequestTimeoutEnablesDeadlineRetries(t *testing.T) {
 
 	adapter, err := newVertexGoogleGenAIAdapterWithRequestTimeout("test-project", "us-central1", 2*time.Minute, func(context.Context, *genai.ClientConfig) (*genai.Client, error) {
 		return &genai.Client{}, nil
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("newVertexGoogleGenAIAdapterWithRequestTimeout: %v", err)
 	}
@@ -719,7 +719,7 @@ func TestVertexGoogleGenAIAdapterBoundsLongDecodeRequests(t *testing.T) {
 			adapter, err := newVertexGoogleGenAIAdapterWithRequestTimeout("test-project", "us-central1", tc.requestTimeout, func(_ context.Context, config *genai.ClientConfig) (*genai.Client, error) {
 				got = config
 				return &genai.Client{}, nil
-			})
+			}, nil)
 			if err != nil {
 				t.Fatalf("newVertexGoogleGenAIAdapterWithRequestTimeout: %v", err)
 			}

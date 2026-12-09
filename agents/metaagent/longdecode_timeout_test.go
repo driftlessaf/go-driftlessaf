@@ -82,7 +82,7 @@ func TestRequestTimeoutBoundsEachContinuationRequest(t *testing.T) {
 					opts := config.HTTPOptions
 					opts.BaseURL = "https://genai.invalid"
 					return genai.NewClient(ctx, &genai.ClientConfig{Backend: genai.BackendGeminiAPI, APIKey: "test", HTTPClient: client, HTTPOptions: opts})
-				})
+				}, nil)
 				if err != nil {
 					t.Fatalf("newVertexGoogleGenAIAdapterWithRequestTimeout: %v", err)
 				}

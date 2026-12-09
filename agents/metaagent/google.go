@@ -87,6 +87,7 @@ type googleAgentConstruction struct {
 	resourceLabels       map[string]string
 	attribution          *agenttrace.Attribution
 	retryRequestTimeouts bool
+	capacityFallback     *genai.Client
 }
 
 func newRoutedGoogleAgent[Req promptbuilder.Bindable, Resp, CB any](
@@ -108,6 +109,7 @@ func newRoutedGoogleAgent[Req promptbuilder.Bindable, Resp, CB any](
 		resourceLabels:       binding.ResourceLabels(),
 		attribution:          &attribution,
 		retryRequestTimeouts: binding.retryRequestTimeouts,
+		capacityFallback:     binding.capacityFallback,
 	}, config)
 }
 
@@ -146,6 +148,9 @@ func newGoogleAgentWithClient[Req promptbuilder.Bindable, Resp, CB any](
 	}
 	if construction.retryRequestTimeouts {
 		executorOpts = append(executorOpts, googleexecutor.WithRetryRequestTimeouts[Req, Resp]())
+	}
+	if construction.capacityFallback != nil {
+		executorOpts = append(executorOpts, googleexecutor.WithCapacityFallback[Req, Resp](construction.capacityFallback))
 	}
 	for _, v := range config.ResultValidators {
 		executorOpts = append(executorOpts, googleexecutor.WithResultValidator[Req, Resp](v))

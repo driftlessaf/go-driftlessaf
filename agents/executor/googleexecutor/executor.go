@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -109,6 +110,11 @@ type executor[Request promptbuilder.Bindable, Response any] struct {
 	retryRequestTimeouts bool
 	resourceLabels       map[string]string      // resource labels for GCP billing attribution
 	attribution          agenttrace.Attribution // canonical and compatibility route attribution
+
+	// capacityFallback, when non-nil, receives one more attempt at a request
+	// the provider rejected for capacity once the retry policy is exhausted.
+	// Set via WithCapacityFallback.
+	capacityFallback *genai.Client
 
 	// resultValidators gate the terminal submit tool. When the model calls the
 	// submit tool with a payload that parses, every validator runs concurrently
@@ -691,11 +697,12 @@ func (e *executor[Request, Response]) runConversation(
 	// the pre-send history and input ourselves so response-level recovery can
 	// rebuild the chat and replay the request together with its nudge. Without
 	// this, a malformed or empty first response leaves the retry with only the
-	// nudge and no original task.
+	// nudge and no original task. The snapshot supplies the model role an
+	// answer omitted, so it can seed a new chat.
 	var historyBeforeLastSend []*genai.Content
 	var lastInputParts []*genai.Part
 	send := func(ctx context.Context, parts ...*genai.Part) (*genai.GenerateContentResponse, error) {
-		historyBeforeLastSend = slices.Clone(chat.History(true))
+		historyBeforeLastSend = withModelRole(chat.History(true))
 		lastInputParts = slices.Clone(parts)
 		if usedCache {
 			e.extendCache(ctx, config.CachedContent)
@@ -735,6 +742,41 @@ func (e *executor[Request, Response]) runConversation(
 		}
 		pendingCacheRecoveries = append(pendingCacheRecoveries, recovered...)
 		return response, nil
+	}
+	// sendFallback sends parts once through the capacity fallback client with
+	// the history the rejected request carried, then records the exchange on
+	// a primary chat as chat.Send would have, so the next turn returns to the
+	// primary client in the state the primary's own answer would leave.
+	sendFallback := func(ctx context.Context, parts ...*genai.Part) (*genai.GenerateContentResponse, error) {
+		seed := withModelRole(chat.History(true))
+		fallbackChat, err := e.capacityFallback.Chats.Create(ctx, e.model, config, seed)
+		if err != nil {
+			return nil, fmt.Errorf("creating capacity fallback chat: %w", err)
+		}
+		response, err := fallbackChat.Send(ctx, parts...)
+		if err != nil {
+			return nil, err
+		}
+		// The history is built here rather than read from the fallback chat:
+		// its curated history drops an unusable answer together with the
+		// input that produced it, which the trace and the next turn's
+		// recovery both need. Chats.Create rejects content without a role,
+		// so the seed and the answer carry the model role the provider
+		// omitted; Chats.Create curates the history as chat.Send would.
+		history := append(slices.Clone(seed), &genai.Content{Role: genai.RoleUser, Parts: parts}, answerContent(response))
+		rebuilt, err := e.client.Chats.Create(ctx, e.model, config, history)
+		if err != nil {
+			return nil, fmt.Errorf("rebuilding chat after capacity fallback: %w", err)
+		}
+		chat = rebuilt
+		return response, nil
+	}
+	// lastExchangeDropped reports whether the chat left the last request and
+	// its answer out of the history the next send carries, as the SDK does
+	// for an answer with no usable parts. A follow-up must then resend that
+	// request rather than rely on the history.
+	lastExchangeDropped := func() bool {
+		return len(chat.History(true)) <= len(historyBeforeLastSend)
 	}
 	replayLastInput := func(ctx context.Context, nudge genai.Part) ([]*genai.Part, error) {
 		if len(lastInputParts) == 0 {
@@ -787,9 +829,15 @@ func (e *executor[Request, Response]) runConversation(
 		turnCfg := e.retryConfig
 		turnCfg.OnAttemptError = llmTurn.RecordError
 		turnCfg = e.telemetry.WithAPIRequestCounter(ctx, turnCfg)
+		var fallback func(context.Context) (*genai.GenerateContentResponse, error)
+		if e.capacityFallback != nil && !continuesAutomatically(config) {
+			fallback = func(ctx context.Context) (*genai.GenerateContentResponse, error) {
+				return sendFallback(ctx, req.parts...)
+			}
+		}
 		response, latency, err := e.sendWithRetry(ctx, turnCfg, req.operation, req.errContext, func(ctx context.Context) (*genai.GenerateContentResponse, error) {
 			return send(ctx, req.parts...)
-		})
+		}, fallback)
 		if err != nil {
 			// A failed request still wrote any cache created for it, and no
 			// later turn records that write.
@@ -875,8 +923,10 @@ func (e *executor[Request, Response]) runConversation(
 		// pick the column matching the question, and prompt_hash stays unique
 		// per (context, response) pair. History(false) is uncurated so
 		// malformed/filtered turns persist verbatim, matching the security
-		// posture documented on agenttrace.SpanEventType. Gated inside on
-		// agenttrace.WithPayloadsEnabled.
+		// posture documented on agenttrace.SpanEventType; a chat rebuilt
+		// after a cache expiry or a capacity fallback starts from curated
+		// history, so turns filtered before the rebuild are absent. Gated
+		// inside on agenttrace.WithPayloadsEnabled.
 		if err := llmTurn.RecordRequest(chat.History(false)); err != nil {
 			clog.WarnContext(ctx, "failed to record llm prompt payload", "error", err)
 		}
@@ -923,10 +973,19 @@ func (e *executor[Request, Response]) runConversation(
 				"attempt", nudges,
 				"turn", turn)
 
-			// Ask the model to provide a more concise version
+			// Ask the model to provide a more concise version. A truncated
+			// answer with no usable parts leaves the history without the
+			// request, so the nudge then carries the request again.
 			retryMsg := genai.Part{Text: "Your response exceeded the maximum output token limit. Please provide a more concise response that focuses on the most critical information while still completing the task."}
+			retryParts := []*genai.Part{&retryMsg}
+			if lastExchangeDropped() {
+				var err error
+				if retryParts, err = replayLastInput(ctx, retryMsg); err != nil {
+					return zero, nil, true, err
+				}
+			}
 			return zero, &modelRequest{
-				parts:      []*genai.Part{&retryMsg},
+				parts:      retryParts,
 				operation:  "send_max_tokens_retry",
 				errContext: "failed to send retry message after hitting max tokens",
 			}, false, nil
@@ -1290,7 +1349,18 @@ func (e *executor[Request, Response]) generationConfig() *genai.GenerateContentC
 	// which varies by model and sits below MaxOutputTokens, and returns a
 	// continuation token. Ask the SDK to follow it, so one call returns the
 	// whole generation up to MaxOutputTokens.
-	if info.LongDecode {
+	//
+	// A capacity fallback may run only for sends that cannot continue (see
+	// continuesAutomatically), so it turns continuation off, but only when the
+	// provider model the request names is a Google model known to answer in
+	// one request. That takes precedence over the capability lookup, because a
+	// routed logical name can alias any provider model. Any other model keeps
+	// the SDK default, which continues, and never falls back: a long-decode
+	// model the name does not reveal would otherwise stop at its first segment.
+	switch {
+	case e.capacityFallback != nil && answersInOneRequest(e.model):
+		config.AutomaticContinuation = new(false)
+	case info.LongDecode:
 		config.AutomaticContinuation = new(true)
 	}
 	// Gemini 3 models are tuned for the provider's default temperature, and
@@ -1301,6 +1371,97 @@ func (e *executor[Request, Response]) generationConfig() *genai.GenerateContentC
 		config.Temperature = new(e.temperature)
 	}
 	return config
+}
+
+// singleRequestGemini matches a Gemini 1, 2, or 3 model id:
+// gemini-<major>[.<minor>]-<name>, such as gemini-3.8-flash.
+var singleRequestGemini = regexp.MustCompile(`^gemini-[1-3](\.[0-9]+)?-[a-z0-9][a-z0-9.-]*$`)
+
+// answersInOneRequest reports whether name names a Google Gemini model of a
+// generation known to return a whole answer in one request: Gemini 1 through
+// 3, matched case-insensitively. Long decode, which continues across
+// requests, arrived with Gemini 4, so any other model, including a later or
+// malformed version or a resource such as an endpoint whose name does not
+// reveal its model, reports false.
+func answersInOneRequest(name string) bool {
+	id, ok := googleModelID(name)
+	return ok && singleRequestGemini.MatchString(strings.ToLower(id))
+}
+
+// googleModelID returns the bare model ID of a Vertex AI model name that names
+// a Google publisher model: a bare ID, google/<id>,
+// publishers/google/models/<id>, or
+// projects/<p>/locations/<l>/publishers/google/models/<id>.
+func googleModelID(name string) (string, bool) {
+	const publisher = "publishers/google/models/"
+	var id string
+	if rest, ok := strings.CutPrefix(name, "projects/"); ok {
+		project, rest, ok := strings.Cut(rest, "/")
+		if !ok || project == "" {
+			return "", false
+		}
+		rest, ok = strings.CutPrefix(rest, "locations/")
+		if !ok {
+			return "", false
+		}
+		location, rest, ok := strings.Cut(rest, "/")
+		if !ok || location == "" {
+			return "", false
+		}
+		if id, ok = strings.CutPrefix(rest, publisher); !ok {
+			return "", false
+		}
+	} else if m, ok := strings.CutPrefix(name, publisher); ok {
+		id = m
+	} else if m, ok := strings.CutPrefix(name, "google/"); ok {
+		id = m
+	} else {
+		id = name
+	}
+	if id == "" || strings.Contains(id, "/") {
+		return "", false
+	}
+	return id, true
+}
+
+// answerContent returns the history entry for response when a chat is
+// rebuilt: a copy of the first candidate's content under the model role,
+// which Chats.Create requires, or an empty model turn when there is none.
+// chat.Send records the candidate as received, so a role-less candidate needs
+// the role supplied here.
+func answerContent(response *genai.GenerateContentResponse) *genai.Content {
+	if response == nil || len(response.Candidates) == 0 || response.Candidates[0].Content == nil {
+		return &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{}}
+	}
+	answer := *response.Candidates[0].Content
+	answer.Role = genai.RoleModel
+	return &answer
+}
+
+// withModelRole returns a copy of history in which each entry without a role
+// carries the model role. chat.Send records a role-less answer as received,
+// and Chats.Create rejects such an entry when the history seeds a new chat.
+func withModelRole(history []*genai.Content) []*genai.Content {
+	out := make([]*genai.Content, len(history))
+	for i, content := range history {
+		if content != nil && content.Role == "" {
+			copied := *content
+			copied.Role = genai.RoleModel
+			content = &copied
+		}
+		out[i] = content
+	}
+	return out
+}
+
+// continuesAutomatically reports whether a send under config may follow a
+// continuation token with further requests. The SDK does that unless config
+// turns it off. When a continued request fails, the SDK returns only the
+// error and drops the segments already billed, so a capacity fallback would
+// generate them again; such sends never fall back. This reads the request's
+// configuration rather than its traffic, so it holds for any client.
+func continuesAutomatically(config *genai.GenerateContentConfig) bool {
+	return config.AutomaticContinuation == nil || *config.AutomaticContinuation
 }
 
 // submitToolName returns the configured terminal submit tool's name, or ""
@@ -1344,22 +1505,62 @@ func (e *executor[Request, Response]) evaluateSubmission(
 //
 // With automatic continuation one send can make several requests; the timing
 // is the last one's.
+//
+// A non-nil fallback gets one attempt when the retries end on a capacity
+// rejection, before the requeue policy applies. The rejection is reported
+// through cfg.OnAttemptError like any other attempt that was followed by
+// another. The fallback's request is counted once. While the caller's
+// context is live, a failed fallback leaves the capacity rejection to decide
+// the requeue; otherwise the fallback's error is returned.
 func (e *executor[Request, Response]) sendWithRetry(
 	ctx context.Context,
 	cfg retry.RetryConfig,
 	operation, errContext string,
-	send func(context.Context) (*genai.GenerateContentResponse, error),
+	send, fallback func(context.Context) (*genai.GenerateContentResponse, error),
 ) (*genai.GenerateContentResponse, agenttrace.TurnLatency, error) {
 	isRetryable := func(err error) bool {
 		return isRetryableVertexErrorWithin(ctx, err, e.retryRequestTimeouts)
 	}
 	var timer *calltiming.Timer
-	response, err := retry.RetryWithBackoff(ctx, cfg, operation, isRetryable, func() (*genai.GenerateContentResponse, error) {
+	attempt := func(send func(context.Context) (*genai.GenerateContentResponse, error)) (*genai.GenerateContentResponse, error) {
 		timer = new(calltiming.Timer)
 		response, err := send(timer.Context(ctx))
 		return response, markRequestTimeout(ctx, err, e.retryRequestTimeouts)
+	}
+	response, err := retry.RetryWithBackoff(ctx, cfg, operation, isRetryable, func() (*genai.GenerateContentResponse, error) {
+		return attempt(send)
 	})
-	e.telemetry.RecordAPIRequest(ctx, err)
+	if err != nil && fallback != nil && ctx.Err() == nil && isCapacityRejection(err) {
+		clog.WarnContext(ctx, "Vertex AI rejected the request for capacity, sending it once through the capacity fallback client", "operation", operation, "error", err)
+		if cfg.OnAttemptError != nil {
+			cfg.OnAttemptError(fmt.Errorf("capacity rejection, retrying once through the capacity fallback client: %w", err))
+		}
+		rejection := err
+		response, err = attempt(fallback)
+		switch {
+		case err == nil:
+			e.telemetry.RecordAPIRequest(ctx, nil)
+		case ctx.Err() != nil:
+			// The caller's cancellation or deadline ends the item; it is
+			// not a capacity rejection to requeue.
+			e.telemetry.RecordAPIRequest(ctx, err)
+		default:
+			// The capacity rejection, not the fallback's error, decides the
+			// requeue, so a fallback that fails for another reason leaves
+			// the item on the delayed requeue it would take without one.
+			// cfg.OnAttemptError records the fallback's failure on the turn
+			// and counts the request, so it is not counted again here.
+			clog.WarnContext(ctx, "capacity fallback failed, requeueing the capacity rejection", "operation", operation, "error", err)
+			if cfg.OnAttemptError != nil {
+				cfg.OnAttemptError(fmt.Errorf("capacity fallback failed: %w", err))
+			} else {
+				e.telemetry.RecordAPIRequest(ctx, err)
+			}
+			err = rejection
+		}
+	} else {
+		e.telemetry.RecordAPIRequest(ctx, err)
+	}
 	if err != nil {
 		// A request the transport dropped on every attempt fails the item as
 		// infrastructure WITHOUT a requeue delay. A delayed requeue resets the

@@ -7,6 +7,7 @@ package googleexecutor
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -108,24 +109,61 @@ func TestNewThinkingBudget(t *testing.T) {
 }
 
 // TestGenerationConfigAutomaticContinuation checks that a long-decode model
-// asks the SDK to follow continuation tokens and other models leave the SDK
-// default (unset).
+// asks the SDK to follow continuation tokens, that other models leave the SDK
+// default (unset), and that a capacity fallback turns continuation off for
+// those other models only, so only they can fall back.
 func TestGenerationConfigAutomaticContinuation(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		model string
-		want  *bool
+		model        string
+		provider     string // the provider model, when a routed name aliases it
+		fallback     bool
+		want         *bool
+		wantFallback bool
 	}{
 		{model: "gemini-4-argon", want: new(true)},
 		{model: "gemini-3.8-flash"},
+		{model: "gemini-4-argon", fallback: true, want: new(true)},
+		{model: "gemini-3.8-flash", fallback: true, want: new(false), wantFallback: true},
+		{model: "gemini-2.5-flash", fallback: true, want: new(false), wantFallback: true},
+		// The capability lookup misses this spelling of a Gemini 4 model, so
+		// it must keep continuation and not fall back.
+		{model: "Gemini-4-argon", fallback: true},
+		{model: "gemini-pro-early-exp3", fallback: true},
+		{model: "gemini-3-flash-preview", fallback: true, want: new(false), wantFallback: true},
+		{model: "gemini-3", fallback: true},
+		{model: "gemini-3.", fallback: true},
+		{model: "gemini-3.preview-flash", fallback: true},
+		// Eligibility follows the provider model the request names.
+		{model: "gemini-fast", provider: "publishers/google/models/gemini-3.8-flash", fallback: true, want: new(false), wantFallback: true},
+		{model: "gemini-3.6-flash", provider: "publishers/google/models/gemini-4-argon", fallback: true},
+		{model: "gemini-4-neon", provider: "publishers/google/models/gemini-3.8-flash", fallback: true, want: new(false), wantFallback: true},
+		{model: "gemini-4-neon", provider: "publishers/google/models/gemini-3.8-flash", want: new(true)},
+		{model: "gemini-fast", provider: "projects/p/locations/us-central1/publishers/google/models/gemini-3.8-flash", fallback: true, want: new(false), wantFallback: true},
+		{model: "gemini-fast", provider: "google/gemini-3.8-flash", fallback: true, want: new(false), wantFallback: true},
+		// A resource whose name does not reveal its model keeps continuation.
+		{model: "gemini-fast", provider: "projects/p/locations/global/endpoints/gemini-3.8-flash", fallback: true},
+		{model: "gemini-fast", provider: "publishers/other/models/gemini-3.8-flash", fallback: true},
+		{model: "gemini-fast", provider: "projects/p/locations//publishers/google/models/gemini-3.8-flash", fallback: true},
 	}
 	for _, tt := range tests {
-		t.Run(tt.model, func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s fallback=%t", tt.model, tt.fallback), func(t *testing.T) {
 			t.Parallel()
-			e := &executor[*testBindable, *testResponse]{capabilityModel: tt.model}
-			if diff := cmp.Diff(tt.want, e.generationConfig().AutomaticContinuation); diff != "" {
+			provider := tt.provider
+			if provider == "" {
+				provider = tt.model
+			}
+			e := &executor[*testBindable, *testResponse]{model: provider, capabilityModel: tt.model}
+			if tt.fallback {
+				e.capacityFallback = &genai.Client{}
+			}
+			config := e.generationConfig()
+			if diff := cmp.Diff(tt.want, config.AutomaticContinuation); diff != "" {
 				t.Errorf("AutomaticContinuation for %q (-want, +got):\n%s", tt.model, diff)
+			}
+			if got := tt.fallback && !continuesAutomatically(config); got != tt.wantFallback {
+				t.Errorf("fallback eligible for %q: got = %t, want = %t", tt.model, got, tt.wantFallback)
 			}
 		})
 	}

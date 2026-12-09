@@ -58,7 +58,7 @@ func NewVertexGoogleGenAIAdapter(projectID, region string) (GoogleGenAIAdapter, 
 }
 
 func newVertexGoogleGenAIAdapter(projectID, region string, newClient vertexGoogleGenAIClientFactory) (GoogleGenAIAdapter, error) {
-	return newVertexGoogleGenAIAdapterWithRequestTimeout(projectID, region, 0, newClient)
+	return newVertexGoogleGenAIAdapterWithRequestTimeout(projectID, region, 0, newClient, nil)
 }
 
 // NewVertexGoogleGenAIAdapterWithRequestTimeout constructs a Vertex AI adapter
@@ -70,10 +70,14 @@ func NewVertexGoogleGenAIAdapterWithRequestTimeout(projectID, region string, req
 	if requestTimeout <= 0 {
 		return nil, fmt.Errorf("%w: Vertex Google Gen AI request timeout must be greater than zero", ErrInvalidAdapter)
 	}
-	return newVertexGoogleGenAIAdapterWithRequestTimeout(projectID, region, requestTimeout, genai.NewClient)
+	return newVertexGoogleGenAIAdapterWithRequestTimeout(projectID, region, requestTimeout, genai.NewClient, nil)
 }
 
-func newVertexGoogleGenAIAdapterWithRequestTimeout(projectID, region string, requestTimeout time.Duration, newClient vertexGoogleGenAIClientFactory) (GoogleGenAIAdapter, error) {
+// newVertexGoogleGenAIAdapterWithRequestTimeout builds the binding's client
+// with newClient. A non-nil newFallbackClient also builds the binding's
+// capacity fallback client from the same configuration, before newClient can
+// change it.
+func newVertexGoogleGenAIAdapterWithRequestTimeout(projectID, region string, requestTimeout time.Duration, newClient, newFallbackClient vertexGoogleGenAIClientFactory) (GoogleGenAIAdapter, error) {
 	config, err := newVertexConfig(projectID, region)
 	if err != nil {
 		return nil, err
@@ -97,6 +101,17 @@ func newVertexGoogleGenAIAdapterWithRequestTimeout(projectID, region string, req
 		if timeout > 0 {
 			clientConfig.HTTPOptions.Timeout = &timeout
 		}
+		// Bindings run concurrently, so every error here stays local to this
+		// call rather than reusing the adapter constructor's.
+		var fallback *genai.Client
+		if newFallbackClient != nil {
+			fallbackConfig := *clientConfig
+			client, err := newFallbackClient(ctx, &fallbackConfig)
+			if err != nil {
+				return GoogleGenAIBinding{}, fmt.Errorf("creating Google AI capacity fallback client: %w", err)
+			}
+			fallback = client
+		}
 		client, err := newClient(ctx, clientConfig)
 		if err != nil {
 			return GoogleGenAIBinding{}, fmt.Errorf("creating Google AI client: %w", err)
@@ -106,6 +121,7 @@ func newVertexGoogleGenAIAdapterWithRequestTimeout(projectID, region string, req
 			return GoogleGenAIBinding{}, err
 		}
 		binding.retryRequestTimeouts = timeout > 0
+		binding.capacityFallback = fallback
 		return binding, nil
 	}, nil
 }
@@ -119,20 +135,38 @@ const vertexFlexRegion = "global"
 // Flex-only header pair bills every request as Flex and skips Provisioned
 // Throughput. Binding a plan whose model Flex does not serve fails before a
 // client is built.
-func newVertexFlexGoogleGenAIAdapter(projectID string, newClient vertexGoogleGenAIClientFactory) (GoogleGenAIAdapter, error) {
+//
+// With standardFallback, each binding also carries a client for the same
+// endpoint that sends only the shared request type, which Vertex AI serves at
+// Standard PayGo, still skipping Provisioned Throughput. The executor sends a
+// call through it once when Flex rejects the call for capacity.
+func newVertexFlexGoogleGenAIAdapter(projectID string, standardFallback bool, newClient vertexGoogleGenAIClientFactory) (GoogleGenAIAdapter, error) {
 	if newClient == nil {
 		return nil, fmt.Errorf("%w: Vertex Google Gen AI client factory is nil", ErrInvalidAdapter)
 	}
-	adapter, err := newVertexGoogleGenAIAdapter(projectID, vertexFlexRegion, func(ctx context.Context, config *genai.ClientConfig) (*genai.Client, error) {
-		headers := config.HTTPOptions.Headers.Clone()
-		if headers == nil {
-			headers = http.Header{}
+	// withHeaders returns a factory that adds headers to every request of
+	// the client it builds.
+	withHeaders := func(headers map[string]string) vertexGoogleGenAIClientFactory {
+		return func(ctx context.Context, config *genai.ClientConfig) (*genai.Client, error) {
+			merged := config.HTTPOptions.Headers.Clone()
+			if merged == nil {
+				merged = make(http.Header, len(headers))
+			}
+			for name, value := range headers {
+				merged.Set(name, value)
+			}
+			config.HTTPOptions.Headers = merged
+			return newClient(ctx, config)
 		}
-		headers.Set("X-Vertex-AI-LLM-Request-Type", "shared")
-		headers.Set("X-Vertex-AI-LLM-Shared-Request-Type", "flex")
-		config.HTTPOptions.Headers = headers
-		return newClient(ctx, config)
-	})
+	}
+	var newStandardClient vertexGoogleGenAIClientFactory
+	if standardFallback {
+		newStandardClient = withHeaders(map[string]string{"X-Vertex-AI-LLM-Request-Type": "shared"})
+	}
+	adapter, err := newVertexGoogleGenAIAdapterWithRequestTimeout(projectID, vertexFlexRegion, 0, withHeaders(map[string]string{
+		"X-Vertex-AI-LLM-Request-Type":        "shared",
+		"X-Vertex-AI-LLM-Shared-Request-Type": "flex",
+	}), newStandardClient)
 	if err != nil {
 		return nil, err
 	}

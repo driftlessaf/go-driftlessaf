@@ -79,7 +79,11 @@ type GoogleGenAIBinding struct {
 	// client a request timeout. It keeps request-deadline retry behavior
 	// coupled to the client that actually creates those deadlines.
 	retryRequestTimeouts bool
-	initialized          bool
+	// capacityFallback is set only by a Vertex Flex adapter configured with a
+	// Standard fallback. It is the client a call is sent through once when
+	// Flex rejects it for capacity.
+	capacityFallback *genai.Client
+	initialized      bool
 }
 
 // NewGoogleGenAIBinding validates plan and constructs a Google Gen AI binding.

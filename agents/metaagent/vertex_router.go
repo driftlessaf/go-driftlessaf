@@ -22,10 +22,16 @@ import (
 // Use a separate router for each project/region pair. For mixed-provider routing
 // or custom adapter settings, use NewRouterWithAdapters with typed registrations.
 func NewVertexRouter(projectID, region string, routes ...modelrouter.Route) (*Router, error) {
-	return newVertexRouter(projectID, region, nil, false, routes...)
+	return newVertexRouter(projectID, region, nil, vertexFlexMode{}, routes...)
 }
 
-func newVertexRouter(projectID, region string, systemOne SystemOneAdapter, flex bool, routes ...modelrouter.Route) (*Router, error) {
+// vertexFlexMode selects how a Vertex router serves its Google Gen AI routes.
+type vertexFlexMode struct {
+	enabled          bool
+	standardFallback bool
+}
+
+func newVertexRouter(projectID, region string, systemOne SystemOneAdapter, flex vertexFlexMode, routes ...modelrouter.Route) (*Router, error) {
 	if len(routes) == 0 {
 		return nil, fmt.Errorf("%w: Vertex router requires at least one declared route", ErrInvalidRouter)
 	}
@@ -51,8 +57,8 @@ func newVertexRouter(projectID, region string, systemOne SystemOneAdapter, flex 
 				continue
 			}
 			var adapter GoogleGenAIAdapter
-			if flex {
-				adapter, err = newVertexFlexGoogleGenAIAdapter(projectID, genai.NewClient)
+			if flex.enabled {
+				adapter, err = newVertexFlexGoogleGenAIAdapter(projectID, flex.standardFallback, genai.NewClient)
 			} else {
 				adapter, err = NewVertexGoogleGenAIAdapter(projectID, region)
 			}

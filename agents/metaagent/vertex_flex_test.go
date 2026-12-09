@@ -50,7 +50,7 @@ func TestVertexTraceRecordsServedTierPerCall(t *testing.T) {
 			Request:    req,
 		}, nil
 	})
-	adapter, err := newVertexFlexGoogleGenAIAdapter("test-project", func(ctx context.Context, config *genai.ClientConfig) (*genai.Client, error) {
+	adapter, err := newVertexFlexGoogleGenAIAdapter("test-project", false, func(ctx context.Context, config *genai.ClientConfig) (*genai.Client, error) {
 		config.HTTPClient = &http.Client{Transport: transport}
 		return genai.NewClient(ctx, config)
 	})
@@ -138,7 +138,7 @@ func TestVertexGoogleGenAIFlexAdapter(t *testing.T) {
 				err     error
 			)
 			if tc.flex {
-				adapter, err = newVertexFlexGoogleGenAIAdapter("test-project", factory)
+				adapter, err = newVertexFlexGoogleGenAIAdapter("test-project", false, factory)
 			} else {
 				adapter, err = newVertexGoogleGenAIAdapter("test-project", "us-central1", factory)
 			}
@@ -268,7 +268,7 @@ func TestVertexFlexAdapterRefusesGemini4(t *testing.T) {
 			}
 			var adapter GoogleGenAIAdapter
 			if tc.flex {
-				adapter, err = newVertexFlexGoogleGenAIAdapter("test-project", factory)
+				adapter, err = newVertexFlexGoogleGenAIAdapter("test-project", false, factory)
 			} else {
 				adapter, err = newVertexGoogleGenAIAdapter("test-project", "us-central1", factory)
 			}

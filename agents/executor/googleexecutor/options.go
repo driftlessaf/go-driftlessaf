@@ -480,6 +480,35 @@ func WithRetryRequestTimeouts[Request promptbuilder.Bindable, Response any]() Op
 	}
 }
 
+// WithCapacityFallback gives a request one more attempt through client when
+// Vertex AI rejects it for capacity (HTTP 429, RESOURCE_EXHAUSTED) and the
+// retry policy is exhausted, before the error is returned for requeue. The
+// intended client requests a different capacity tier from the primary, such
+// as Standard PayGo behind a Flex PayGo primary.
+//
+// The attempt sends the same history and input under the caller's context,
+// so the run's deadline still bounds it, and tool calls that already ran are
+// not run again. Only a model known to answer in one request (Gemini 1
+// through 3) falls back, and for it the option turns off the SDK's automatic
+// continuation, which it does not need. Any other model, such as a long-decode
+// Gemini 4 model whose answers continue across requests, keeps continuation
+// and never falls back: the SDK drops the segments a failed continuation
+// already billed, and the fallback would generate them again.
+// The rejection is recorded in the turn's errors, naming the fallback.
+// Later turns go back to the primary client. Any other error follows the
+// usual retry and requeue policy. A fallback attempt that fails is recorded
+// on the turn, and the capacity rejection then takes its usual requeue.
+// Without this option a capacity rejection is retried and requeued as usual.
+func WithCapacityFallback[Request promptbuilder.Bindable, Response any](client *genai.Client) Option[Request, Response] {
+	return func(e *executor[Request, Response]) error {
+		if client == nil {
+			return errors.New("capacity fallback client cannot be nil")
+		}
+		e.capacityFallback = client
+		return nil
+	}
+}
+
 // WithoutCacheControl disables Vertex AI context caching.
 //
 // Context caching is enabled by default because it significantly reduces input

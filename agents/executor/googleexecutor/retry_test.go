@@ -85,6 +85,37 @@ func TestIsRetryableVertexError(t *testing.T) {
 	}
 }
 
+// TestIsCapacityRejection checks that only a structured provider verdict
+// counts as a capacity rejection; keyword matches in message text do not.
+func TestIsCapacityRejection(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "nil error", err: nil, want: false},
+		{name: "429 genai", err: genai.APIError{Code: http.StatusTooManyRequests, Message: "Resource exhausted", Status: "RESOURCE_EXHAUSTED"}, want: true},
+		{name: "429 genai pointer", err: &genai.APIError{Code: http.StatusTooManyRequests}, want: true},
+		{name: "RESOURCE_EXHAUSTED status genai", err: genai.APIError{Status: "RESOURCE_EXHAUSTED"}, want: true},
+		{name: "wrapped 429 genai", err: fmt.Errorf("send failed after 5 retries: %w", genai.APIError{Code: http.StatusTooManyRequests}), want: true},
+		{name: "429 googleapi", err: &googleapi.Error{Code: http.StatusTooManyRequests}, want: true},
+		{name: "503 genai", err: genai.APIError{Code: http.StatusServiceUnavailable, Status: "UNAVAILABLE"}, want: false},
+		{name: "529 googleapi overloaded", err: &googleapi.Error{Code: 529, Message: "Overloaded"}, want: false},
+		{name: "400 genai quoting RESOURCE_EXHAUSTED", err: genai.APIError{Code: http.StatusBadRequest, Message: "RESOURCE_EXHAUSTED", Status: "INVALID_ARGUMENT"}, want: false},
+		{name: "RESOURCE_EXHAUSTED string", err: errors.New("rpc error: code = ResourceExhausted desc = RESOURCE_EXHAUSTED"), want: false},
+		{name: "context deadline", err: context.DeadlineExceeded, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := isCapacityRejection(tt.err); got != tt.want {
+				t.Errorf("isCapacityRejection(%v): got = %v, want = %v", tt.err, got, tt.want)
+			}
+		})
+	}
+}
+
 // TestIsCacheRejection checks that only a provider 4xx an immediate retry
 // would repeat holds cache creation; a transient code, cancellation or a
 // transport error must not, since an executor outlives any one request.
@@ -130,9 +161,17 @@ func TestResponseCodeFromError(t *testing.T) {
 		{name: "529 googleapi", err: &googleapi.Error{Code: 529}, want: 529},
 		{name: "403 googleapi", err: &googleapi.Error{Code: http.StatusForbidden}, want: 403},
 		{name: "wrapped 429 googleapi", err: fmt.Errorf("send: %w", &googleapi.Error{Code: http.StatusTooManyRequests}), want: 429},
+		// googleapi.Error without a code: mapped from its message, since a zero
+		// code would read as success.
+		{name: "googleapi without a code", err: &googleapi.Error{Message: "rate limit"}, want: 429},
+		{name: "opaque googleapi without a code", err: &googleapi.Error{Message: "something weird happened"}, want: -1},
 		{name: "504 genai", err: genai.APIError{Code: http.StatusGatewayTimeout, Status: "DEADLINE_EXCEEDED"}, want: 504},
 		{name: "504 genai pointer", err: &genai.APIError{Code: http.StatusGatewayTimeout, Status: "DEADLINE_EXCEEDED"}, want: 504},
 		{name: "wrapped 504 genai", err: fmt.Errorf("send: %w", genai.APIError{Code: http.StatusGatewayTimeout, Status: "DEADLINE_EXCEEDED"}), want: 504},
+		{name: "RESOURCE_EXHAUSTED genai without a code", err: genai.APIError{Message: "Resource exhausted.", Status: "RESOURCE_EXHAUSTED"}, want: 429},
+		{name: "status wins over message without a code", err: genai.APIError{Message: "rate limit service unavailable", Status: "UNAVAILABLE"}, want: 503},
+		{name: "unrecognized status without a code", err: genai.APIError{Message: "rate limit", Status: "FAILED_PRECONDITION"}, want: -1},
+		{name: "message without a code or status", err: genai.APIError{Message: "Resource exhausted."}, want: 429},
 		{name: "request context deadline is unknown without opt-in", err: fmt.Errorf("request failed: %w", context.DeadlineExceeded), want: -1},
 		// gRPC string fallbacks
 		{name: "RESOURCE_EXHAUSTED", err: errors.New("rpc error: code = ResourceExhausted desc = quota"), want: 429},

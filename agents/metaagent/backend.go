@@ -21,10 +21,11 @@ import (
 type BackendOption func(*backendOptions)
 
 type backendOptions struct {
-	systemOne   SystemOneAdapter
-	serviceTier ServiceTier
-	vertexFlex  bool
-	err         error
+	systemOne                  SystemOneAdapter
+	serviceTier                ServiceTier
+	vertexFlex                 bool
+	vertexFlexStandardFallback bool
+	err                        error
 }
 
 // WithServiceTier makes a backend serve every target it resolves on tier.
@@ -60,6 +61,19 @@ func WithServiceTier(tier ServiceTier) BackendOption {
 // such a target when it is resolved.
 func WithVertexFlex() BackendOption {
 	return func(options *backendOptions) { options.vertexFlex = true }
+}
+
+// WithVertexFlexStandardFallback makes a Flex backend's Gemini 1 through 3
+// calls fall back to Standard PayGo once when Flex rejects them for capacity
+// (HTTP 429, RESOURCE_EXHAUSTED) after the executor's retries, rather than
+// requeueing the work. Calls to any other model never fall back. The Standard attempt carries the same conversation within the
+// run's remaining deadline and bills at the Standard rate. Like Flex, it is
+// sent as a shared request, so it never draws on Provisioned Throughput. The
+// turn's errors record the Flex rejection. Other errors never fall back. It requires
+// WithVertexFlex or WithServiceTier(ServiceTierFlex), and other backends
+// reject it.
+func WithVertexFlexStandardFallback() BackendOption {
+	return func(options *backendOptions) { options.vertexFlexStandardFallback = true }
 }
 
 // WithSystemOneAdapter adds typed-question serving to a Vertex or Bedrock
@@ -114,7 +128,13 @@ func VertexBackend(name string, cfg VertexConfig, options ...BackendOption) Back
 				return nil, configured.err
 			}
 			flex := configured.vertexFlex || configured.serviceTier == ServiceTierFlex
-			return newVertexRouter(cfg.ProjectID, region, configured.systemOne, flex, routes...)
+			if configured.vertexFlexStandardFallback && !flex {
+				return nil, errors.New("vertex flex standard fallback requires WithVertexFlex or WithServiceTier(ServiceTierFlex)")
+			}
+			return newVertexRouter(cfg.ProjectID, region, configured.systemOne, vertexFlexMode{
+				enabled:          flex,
+				standardFallback: configured.vertexFlexStandardFallback,
+			}, routes...)
 		},
 	}
 }
@@ -130,7 +150,7 @@ func BedrockBackend(name string, cfg awsauth.Config, options ...BackendOption) B
 			if configured.err != nil {
 				return nil, configured.err
 			}
-			if configured.vertexFlex {
+			if configured.vertexFlex || configured.vertexFlexStandardFallback {
 				return nil, errors.New("vertex flex requires a Vertex backend")
 			}
 			selected := cfg
