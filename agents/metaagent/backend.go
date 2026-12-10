@@ -12,6 +12,7 @@ import (
 
 	"chainguard.dev/driftlessaf/agents/anthropicauth"
 	"chainguard.dev/driftlessaf/agents/awsauth"
+	"chainguard.dev/driftlessaf/agents/internal/bedrockruntime"
 	"chainguard.dev/driftlessaf/agents/modelrouter"
 	"chainguard.dev/driftlessaf/agents/openaiauth"
 )
@@ -37,9 +38,13 @@ type backendOptions struct {
 // provider model IDs Google lists as supporting Flex PayGo, such as
 // gemini-3.8-flash; it calls the global endpoint whatever region the target
 // names, bills less than standard, and responds more slowly and throttles more
-// often, so callers must tolerate latency of minutes. No other tier serves a
-// route. Register a backend for each tier under its own name, and select it
-// with TargetConfig.Backend.
+// often, so callers must tolerate latency of minutes. On Bedrock, Flex serves
+// the OpenAI Chat Completions and Responses protocols for the models Bedrock
+// lists as supporting it, such as amazon.ergo-1.0, and the request carries
+// service_tier. Bedrock Flex matches those model IDs only, so a target that
+// names an application inference profile ARN instead fails as unsupported.
+// No other tier serves a route. Register a backend for each tier under its
+// own name, and select it with TargetConfig.Backend.
 func WithServiceTier(tier ServiceTier) BackendOption {
 	return func(options *backendOptions) {
 		if err := tier.Validate(); err != nil {
@@ -142,6 +147,10 @@ func VertexBackend(name string, cfg VertexConfig, options ...BackendOption) Back
 // BedrockBackend captures one AWS credential configuration and default region.
 // A target's region overrides cfg.Region. Credentials remain lazy.
 func BedrockBackend(name string, cfg awsauth.Config, options ...BackendOption) Backend {
+	return bedrockBackend(name, cfg, bedrockruntime.New, options...)
+}
+
+func bedrockBackend(name string, cfg awsauth.Config, newTransport bedrockRuntimeFactory, options ...BackendOption) Backend {
 	configured := configuredBackendOptions(options)
 	return Backend{
 		name: name, provider: modelrouter.ProviderAWSBedrock, serviceTier: configured.serviceTier,
@@ -155,7 +164,7 @@ func BedrockBackend(name string, cfg awsauth.Config, options ...BackendOption) B
 			}
 			selected := cfg
 			selected.Region = region
-			return newBedrockRuntimeRouter(selected, configured.systemOne, routes...)
+			return newBedrockRuntimeRouter(selected, configured.systemOne, configured.serviceTier, newTransport, routes...)
 		},
 	}
 }

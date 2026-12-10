@@ -177,6 +177,11 @@ WITH prices AS (
     STRUCT('gpt-5.6-terra', 'Standard',      'aws.bedrock', 2.2e-6,  1.32e-5, 2.2e-7, 2.75e-6),
     STRUCT('gpt-5.6-terra', 'Large Context', 'aws.bedrock', 4.4e-6,  1.98e-5, 4.4e-7, 5.5e-6),
     STRUCT('gpt-5.6-sol',   'Standard',      'aws.bedrock', 4.4e-6,  2.2e-5,  4.4e-7, 5.5e-6),
+      -- gpt-6.1-sol: $2.20 in / $11.00 out / $0.11 cache read / $2.75 30-minute cache write per MTok.
+      -- Large Context: $4.40 / $16.50 / $0.22 / $5.50.
+      -- Read 2026-12-10 from current_model_public_pricing: aws regional us-east-1, aws_price_list, valid from 2026-10-01.
+      STRUCT('gpt-6.1-sol', 'Standard', 'aws.bedrock', 2.2e-6, 1.1e-5, 1.1e-7, 2.75e-6),
+      STRUCT('gpt-6.1-sol', 'Large Context', 'aws.bedrock', 4.4e-6, 1.65e-5, 2.2e-7, 5.5e-6),
     STRUCT('gpt-5.6-sol',   'Large Context', 'aws.bedrock', 8.8e-6,  3.3e-5,  8.8e-7, 1.1e-5)
   ])
 ),
@@ -261,6 +266,7 @@ matched AS (
       WHEN REGEXP_CONTAINS(LOWER(IFNULL(a.model_for_pricing, '')), r'^(openai/)?gpt-6-astra$')                                     THEN 'gpt-6-astra'
       WHEN REGEXP_CONTAINS(LOWER(IFNULL(a.model_for_pricing, '')), r'^(openai/)?gpt-5\.6-terra$')                                  THEN 'gpt-5.6-terra'
       WHEN REGEXP_CONTAINS(LOWER(IFNULL(a.model_for_pricing, '')), r'^(openai/)?gpt-5\.6-sol$')                                    THEN 'gpt-5.6-sol'
+        WHEN REGEXP_CONTAINS(LOWER(IFNULL(a.model_for_pricing, '')), r'^(openai/)?gpt-6\.1-sol$')                                   THEN 'gpt-6.1-sol'
       ELSE NULL
     END AS pricing_model
   FROM attributed a

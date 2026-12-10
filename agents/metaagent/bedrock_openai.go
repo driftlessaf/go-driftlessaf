@@ -31,10 +31,10 @@ type bedrockRuntimeFactory func(context.Context, awsauth.Config) (bedrockruntime
 // This adapter initializes only the client's Chat service. It does not register
 // routes or verify account access to the plan's exact provider model ID.
 func NewBedrockOpenAIChatCompletionsAdapter(cfg awsauth.Config) (OpenAIChatCompletionsAdapter, error) {
-	return newBedrockOpenAIChatCompletionsAdapter(cfg, bedrockruntime.New)
+	return newBedrockOpenAIChatCompletionsAdapter(cfg, "", bedrockruntime.New)
 }
 
-func newBedrockOpenAIChatCompletionsAdapter(cfg awsauth.Config, newTransport bedrockRuntimeFactory) (OpenAIChatCompletionsAdapter, error) {
+func newBedrockOpenAIChatCompletionsAdapter(cfg awsauth.Config, tier ServiceTier, newTransport bedrockRuntimeFactory) (OpenAIChatCompletionsAdapter, error) {
 	if !bedrockruntime.ValidRegion(cfg.Region) {
 		return nil, fmt.Errorf("%w: invalid Bedrock AWS region", ErrInvalidAdapter)
 	}
@@ -49,18 +49,22 @@ func newBedrockOpenAIChatCompletionsAdapter(cfg awsauth.Config, newTransport bed
 			modelrouter.ProviderAWSBedrock, agenttrace.SystemBedrock, agenttrace.SystemBedrock); err != nil {
 			return OpenAIChatCompletionsBinding{}, err
 		}
+		if err := checkServiceTier(tier, plan); err != nil {
+			return OpenAIChatCompletionsBinding{}, fmt.Errorf("%w: %w", ErrInvalidBinding, err)
+		}
 		transport, err := newTransport(ctx, cfg)
 		if err != nil {
 			return OpenAIChatCompletionsBinding{}, fmt.Errorf("creating Bedrock Runtime client: %w", err)
 		}
 		// NewClient reads OPENAI_* environment variables, including secrets.
 		// Construct only the required service to avoid capturing those defaults.
-		return NewOpenAIChatCompletionsBinding(plan, openai.Client{Chat: openai.NewChatService(
-			option.WithBaseURL(transport.Endpoint()+"/openai/v1/"),
+		options := append([]option.RequestOption{
+			option.WithBaseURL(transport.Endpoint() + "/openai/v1/"),
 			option.WithHTTPClient(transport),
 			// The executor owns retries and records them in the trace.
 			option.WithMaxRetries(0),
 			option.WithJSONSet("store", false),
-		)}, chatcompletionexecutor.TokenLimitMaxCompletionTokens, map[string]string{"region": cfg.Region})
+		}, bedrockServiceTierOptions(tier)...)
+		return NewOpenAIChatCompletionsBinding(plan, openai.Client{Chat: openai.NewChatService(options...)}, chatcompletionexecutor.TokenLimitMaxCompletionTokens, map[string]string{"region": cfg.Region})
 	}, nil
 }
