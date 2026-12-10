@@ -557,8 +557,8 @@ func searchCodebaseTool[Resp any](searchCodebase func(context.Context, string, s
 
 // rejectNegativeOffset returns an error response when a model supplied a
 // negative pagination offset. Offsets feed slice expressions in the worktree
-// callbacks, where a negative value panics and takes down the whole process, so
-// the call is rejected with a hint the model can act on. Returns nil when the
+// callbacks, where a negative value panics and fails the whole run, so the
+// call is rejected with a hint the model can act on. Returns nil when the
 // offset is usable.
 func rejectNegativeOffset[Resp any](call ToolCall, trace *agenttrace.Trace[Resp], offset int64) map[string]any {
 	if offset >= 0 {

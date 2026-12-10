@@ -903,8 +903,16 @@ func (e *executor[Request, Response]) runConversation(
 			}},
 		})
 
-		// Execute the tool call.
-		result, committed, err := executeToolCall(toolCall, finalResultPtr)
+		// Execute the tool call. Guard turns a handler panic into the run's
+		// error, as DispatchToolCalls does for a turn's calls.
+		var (
+			result    anthropic.ContentBlockParamUnion
+			committed bool
+		)
+		err := execshared.Guard(toolCall.Name, func() (err error) {
+			result, committed, err = executeToolCall(toolCall, finalResultPtr)
+			return err
+		})
 		if err != nil {
 			return response, err
 		}
@@ -1393,13 +1401,16 @@ func (e *executor[Request, Response]) runConversation(
 			outcomes := make([]toolOutcome, len(toolUseBlocks))
 			perCallResults := make([]Response, len(toolUseBlocks))
 
-			execshared.DispatchToolCalls(toolUseBlocks, e.toolCallConcurrency,
+			if err := execshared.DispatchToolCalls(toolUseBlocks, e.toolCallConcurrency,
+				func(toolUse anthropic.ToolUseBlock) string { return toolUse.Name },
 				func(toolUse anthropic.ToolUseBlock) bool { return tools[toolUse.Name].AfterSiblings },
 				func(toolUse anthropic.ToolUseBlock) bool { return heldOut(toolUse.Name) },
 				func(i int, toolUse anthropic.ToolUseBlock) {
 					res, committed, cerr := executeToolCall(toolUse, &perCallResults[i])
 					outcomes[i] = toolOutcome{result: res, committed: committed, err: cerr}
-				})
+				}); err != nil {
+				return response, true, err
+			}
 
 			// suspendIdx records the slot of the held-out suspend call, if the
 			// model issued one this turn. The suspension is deferred until the

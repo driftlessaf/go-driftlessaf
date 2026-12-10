@@ -501,7 +501,8 @@ func (e *executor[Request, Response]) Execute(
 			outcomes := make([]toolOutcome, len(toolCalls))
 			perCallResults := make([]Response, len(toolCalls))
 
-			execshared.DispatchToolCalls(toolCalls, e.toolCallConcurrency,
+			if err := execshared.DispatchToolCalls(toolCalls, e.toolCallConcurrency,
+				func(tc openai.ChatCompletionMessageToolCallUnion) string { return tc.Function.Name },
 				func(tc openai.ChatCompletionMessageToolCallUnion) bool { return tools[tc.Function.Name].AfterSiblings },
 				func(tc openai.ChatCompletionMessageToolCallUnion) bool { return heldOut(tc.Function.Name) },
 				func(i int, tc openai.ChatCompletionMessageToolCallUnion) {
@@ -511,7 +512,9 @@ func (e *executor[Request, Response]) Execute(
 						return
 					}
 					outcomes[i] = toolOutcome{msg: openai.ToolMessage(resJSON, tc.ID), committed: committed}
-				})
+				}); err != nil {
+				return response, true, err
+			}
 
 			for i := range toolCalls {
 				if outcomes[i].err != nil {

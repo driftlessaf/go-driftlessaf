@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -169,14 +170,16 @@ func TestDispatchToolCallsHoldsSubmitOutOfPool(t *testing.T) {
 	var pooled atomic.Int32
 	pooledDoneAtSubmit := make([]int32, 0, 2)
 	slots := make([]string, len(calls))
-	DispatchToolCalls(calls, 4, func(string) bool { return false }, isSubmit, func(i int, call string) {
+	if err := DispatchToolCalls(calls, 4, callName, func(string) bool { return false }, isSubmit, func(i int, call string) {
 		slots[i] = call
 		if isSubmit(call) {
 			pooledDoneAtSubmit = append(pooledDoneAtSubmit, pooled.Load())
 			return
 		}
 		pooled.Add(1)
-	})
+	}); err != nil {
+		t.Fatalf("DispatchToolCalls: %v", err)
+	}
 
 	if diff := cmp.Diff(calls, slots); diff != "" {
 		t.Errorf("slot order mismatch (-want, +got):\n%s", diff)
@@ -204,7 +207,7 @@ func TestDispatchToolCallsRunsAfterSiblingsBetweenPoolAndSubmit(t *testing.T) {
 		var pooledDone bool
 		afterDone := 0
 		var violations []string
-		DispatchToolCalls(calls, 4, after, held, func(_ int, call string) {
+		err := DispatchToolCalls(calls, 4, callName, after, held, func(_ int, call string) {
 			if call == "pooled" {
 				// The bubble's clock: calls pooled beside it run before
 				// the sleep ends.
@@ -230,6 +233,9 @@ func TestDispatchToolCallsRunsAfterSiblingsBetweenPoolAndSubmit(t *testing.T) {
 				}
 			}
 		})
+		if err != nil {
+			t.Fatalf("DispatchToolCalls: %v", err)
+		}
 		for _, v := range violations {
 			t.Error(v)
 		}
@@ -256,7 +262,7 @@ func TestDispatchToolCallsBoundsConcurrency(t *testing.T) {
 			var mu sync.Mutex
 			inFlight, maxInFlight := 0, 0
 			none := func(int) bool { return false }
-			DispatchToolCalls(make([]int, 8), tt.concurrency, none, none, func(int, int) {
+			err := DispatchToolCalls(make([]int, 8), tt.concurrency, func(int) string { return "noop" }, none, none, func(int, int) {
 				mu.Lock()
 				inFlight++
 				maxInFlight = max(maxInFlight, inFlight)
@@ -266,8 +272,192 @@ func TestDispatchToolCallsBoundsConcurrency(t *testing.T) {
 				inFlight--
 				mu.Unlock()
 			})
+			if err != nil {
+				t.Fatalf("DispatchToolCalls: %v", err)
+			}
 			if maxInFlight > tt.wantMax {
 				t.Errorf("max in-flight handlers: got = %d, want <= %d", maxInFlight, tt.wantMax)
+			}
+		})
+	}
+}
+
+// callName is the tool name of a test call, which is the call itself.
+func callName(call string) string { return call }
+
+// TestDispatchToolCallsFailsTheTurnOnAPanic asserts that a call that panics,
+// or ends its pool goroutine with runtime.Goexit, comes back as an error
+// naming its tool, and that no call starts after it, held-out calls
+// included. Calls are named for what they do: "after_" calls declare
+// AfterSiblings, "submit_" calls are held out, and a call holding "panic" or
+// "exit" panics or exits.
+func TestDispatchToolCallsFailsTheTurnOnAPanic(t *testing.T) {
+	t.Parallel()
+
+	after := func(call string) bool { return strings.HasPrefix(call, "after_") }
+	held := func(call string) bool { return strings.HasPrefix(call, "submit_") }
+	for _, tt := range []struct {
+		name      string
+		calls     []string
+		wantRan   []string
+		wantErr   string
+		wantStack bool
+	}{{
+		name:      "pooled call panics",
+		calls:     []string{"submit_result", "read_a", "read_panic", "read_c", "after_gate"},
+		wantRan:   []string{"read_a", "read_panic"},
+		wantErr:   `tool "read_panic" panicked: boom`,
+		wantStack: true,
+	}, {
+		name:      "after-siblings call panics",
+		calls:     []string{"read_a", "after_panic", "after_gate", "submit_result"},
+		wantRan:   []string{"read_a", "after_panic"},
+		wantErr:   `tool "after_panic" panicked: boom`,
+		wantStack: true,
+	}, {
+		name:      "held-out call panics",
+		calls:     []string{"submit_panic", "read_a", "submit_result"},
+		wantRan:   []string{"read_a", "submit_panic"},
+		wantErr:   `tool "submit_panic" panicked: boom`,
+		wantStack: true,
+	}, {
+		name:    "pooled call exits its goroutine",
+		calls:   []string{"read_a", "read_exit", "read_c", "submit_result"},
+		wantRan: []string{"read_a", "read_exit"},
+		wantErr: `tool "read_exit" exited its goroutine without returning (runtime.Goexit)`,
+	}} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var mu sync.Mutex
+			var ran []string
+			err := DispatchToolCalls(tt.calls, 1, callName, after, held, func(_ int, call string) {
+				mu.Lock()
+				ran = append(ran, call)
+				mu.Unlock()
+				switch {
+				case strings.Contains(call, "panic"):
+					panic("boom")
+				case strings.Contains(call, "exit"):
+					runtime.Goexit()
+				}
+			})
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("error: got = %v, want one holding %q", err, tt.wantErr)
+			}
+			if got := strings.Contains(err.Error(), "runtime/debug.Stack("); got != tt.wantStack {
+				t.Errorf("error holds a stack: got = %t, want = %t", got, tt.wantStack)
+			}
+			if diff := cmp.Diff(tt.wantRan, ran); diff != "" {
+				t.Errorf("calls run (-want, +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestDispatchToolCallsLetsRunningCallsFinish asserts that a panic stops no
+// call that is already running: the slow call beside the one that panics
+// finishes, and only the held-out call, which would start after both, is
+// skipped.
+func TestDispatchToolCallsLetsRunningCallsFinish(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started := make(chan struct{})
+		var slowDone, submitted atomic.Bool
+		err := DispatchToolCalls([]string{"slow", "panics", "submit_result"}, 4, callName,
+			func(string) bool { return false },
+			func(call string) bool { return call == "submit_result" },
+			func(_ int, call string) {
+				switch call {
+				case "slow":
+					close(started)
+					// The bubble's clock: it advances once the call that
+					// panics has returned.
+					time.Sleep(time.Second)
+					slowDone.Store(true)
+				case "panics":
+					<-started
+					panic("boom")
+				default:
+					submitted.Store(true)
+				}
+			})
+		if err == nil || !strings.Contains(err.Error(), `tool "panics" panicked: boom`) {
+			t.Fatalf("error: got = %v, want the panic of the call named panics", err)
+		}
+		if !slowDone.Load() {
+			t.Error("the slow call did not finish after its sibling panicked")
+		}
+		if submitted.Load() {
+			t.Error("the held-out call ran after a pooled call panicked")
+		}
+	})
+}
+
+// TestDispatchToolCallsReportsEveryPanic asserts that calls panicking
+// concurrently are all reported, not only the first.
+func TestDispatchToolCallsReportsEveryPanic(t *testing.T) {
+	t.Parallel()
+
+	var bothStarted sync.WaitGroup
+	bothStarted.Add(2)
+	none := func(string) bool { return false }
+	err := DispatchToolCalls([]string{"first", "second"}, 2, callName, none, none, func(_ int, call string) {
+		bothStarted.Done()
+		bothStarted.Wait()
+		panic(call)
+	})
+	for _, want := range []string{`tool "first" panicked: first`, `tool "second" panicked: second`} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("error: got = %v, want one holding %q", err, want)
+		}
+	}
+}
+
+// TestGuard asserts that Guard passes run's own result through and turns a
+// panic into an error naming the tool, with the panic value and stack.
+func TestGuard(t *testing.T) {
+	t.Parallel()
+
+	errRun := errors.New("run failed")
+	tests := []struct {
+		name      string
+		run       func() error
+		wantIs    error
+		wantErr   string
+		wantStack bool
+	}{{
+		name: "a run that succeeds",
+		run:  func() error { return nil },
+	}, {
+		name:    "a run that fails",
+		run:     func() error { return errRun },
+		wantIs:  errRun,
+		wantErr: "run failed",
+	}, {
+		name:      "a run that panics",
+		run:       func() error { panic("boom") },
+		wantErr:   `tool "seed" panicked: boom`,
+		wantStack: true,
+	}}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := Guard("seed", tt.run)
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("Guard: got err = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("Guard: got err = %v, want one holding %q", err, tt.wantErr)
+			}
+			if tt.wantIs != nil && !errors.Is(err, tt.wantIs) {
+				t.Errorf("Guard: got err = %v, want it to wrap %v", err, tt.wantIs)
+			}
+			if got := strings.Contains(err.Error(), "runtime/debug.Stack("); got != tt.wantStack {
+				t.Errorf("Guard: stack in error = %t, want %t", got, tt.wantStack)
 			}
 		})
 	}

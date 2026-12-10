@@ -56,11 +56,17 @@ func ExampleDispatchToolCalls() {
 	// concurrency of 1 runs each pool strictly in order.
 	calls := []string{"submit_result", "run_gate", "read_file", "list_dir"}
 	var order []string
-	execshared.DispatchToolCalls(calls, 1,
+	err := execshared.DispatchToolCalls(calls, 1,
+		func(call string) string { return call },
 		func(call string) bool { return call == "run_gate" },
 		func(call string) bool { return call == "submit_result" },
 		func(_ int, call string) { order = append(order, call) },
 	)
+	if err != nil {
+		// A handler panicked: fail the run.
+		fmt.Println(err)
+		return
+	}
 	fmt.Println(order)
 	// Output:
 	// [read_file list_dir run_gate submit_result]

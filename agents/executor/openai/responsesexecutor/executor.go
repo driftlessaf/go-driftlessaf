@@ -511,7 +511,8 @@ func (e *executor[Request, Response]) dispatch(ctx context.Context, calls []resp
 	committed := false // terminal callbacks run sequentially after ordinary tools join
 	afterSiblings := func(c responses.ResponseFunctionToolCall) bool { return tools[c.Name].Def.AfterSiblings }
 	terminal := func(c responses.ResponseFunctionToolCall) bool { return route.heldOut(c.Name) }
-	execshared.DispatchToolCalls(calls, e.config.ToolCallConcurrency, afterSiblings, terminal, func(i int, c responses.ResponseFunctionToolCall) {
+	name := func(c responses.ResponseFunctionToolCall) string { return c.Name }
+	if err := execshared.DispatchToolCalls(calls, e.config.ToolCallConcurrency, name, afterSiblings, terminal, func(i int, c responses.ResponseFunctionToolCall) {
 		o := &outcomes[i]
 		if err := ctx.Err(); err != nil {
 			o.err = err
@@ -553,7 +554,9 @@ func (e *executor[Request, Response]) dispatch(ctx context.Context, calls []resp
 				o.output = map[string]any{"error": "unknown tool; use an advertised function"}
 			}
 		}
-	})
+	}); err != nil {
+		return dispatchResult{}, err
+	}
 	res := dispatchResult{outputs: make(responses.ResponseInputParam, len(calls)), pending: -1}
 	submitIdx, suspendIdx := -1, -1
 	for i, o := range outcomes {

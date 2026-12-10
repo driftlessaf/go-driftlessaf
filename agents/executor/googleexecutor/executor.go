@@ -643,7 +643,16 @@ func (e *executor[Request, Response]) runConversation(
 	for _, call := range seedToolCalls {
 		clog.InfoContext(ctx, "Pre-executing seed tool call", "tool", call.Name, "id", call.ID)
 
-		part, committed, err := executeToolCall(call, finalResultPtr)
+		// Guard turns a handler panic into the run's error, as
+		// DispatchToolCalls does for a turn's calls.
+		var (
+			part      *genai.Part
+			committed bool
+		)
+		err := execshared.Guard(call.Name, func() (err error) {
+			part, committed, err = executeToolCall(call, finalResultPtr)
+			return err
+		})
 		if err != nil {
 			return resp, err
 		}
@@ -1145,14 +1154,17 @@ func (e *executor[Request, Response]) runConversation(
 			perCallResults := make([]Response, len(toolCalls))
 			parts := make([]*genai.Part, len(toolCalls))
 
-			execshared.DispatchToolCalls(toolCalls, e.toolCallConcurrency,
+			if err := execshared.DispatchToolCalls(toolCalls, e.toolCallConcurrency,
+				func(call *genai.FunctionCall) string { return call.Name },
 				func(call *genai.FunctionCall) bool { return tools[call.Name].AfterSiblings },
 				func(call *genai.FunctionCall) bool { return heldOut(call.Name) },
 				func(i int, call *genai.FunctionCall) {
 					part, committed, cerr := executeToolCall(call, &perCallResults[i])
 					parts[i] = part
 					outcomes[i] = toolOutcome{committed: committed, err: cerr}
-				})
+				}); err != nil {
+				return zero, nil, true, err
+			}
 
 			// slots holds each call's response part in call order. A pending
 			// call's slot stays nil: its result is the answer a resume
