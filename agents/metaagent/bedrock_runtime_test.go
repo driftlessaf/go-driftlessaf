@@ -56,7 +56,7 @@ func TestBedrockRuntimeValidationBeforeCredentials(t *testing.T) {
 					var bind func(context.Context, modelrouter.Plan) error
 					switch protocol {
 					case modelrouter.ProtocolOpenAIResponses:
-						adapter, err := newBedrockOpenAIResponsesAdapter(cfg, factory)
+						adapter, err := newBedrockOpenAIResponsesAdapter(cfg, "", factory)
 						if err != nil {
 							t.Fatal(err)
 						}
@@ -74,7 +74,7 @@ func TestBedrockRuntimeValidationBeforeCredentials(t *testing.T) {
 							return err
 						}
 					default:
-						adapter, err := newBedrockOpenAIChatCompletionsAdapter(cfg, factory)
+						adapter, err := newBedrockOpenAIChatCompletionsAdapter(cfg, "", factory)
 						if err != nil {
 							t.Fatal(err)
 						}

@@ -71,7 +71,7 @@ func bedrockChatAdapter(t *testing.T, handler http.HandlerFunc) OpenAIChatComple
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	cfg := awsauth.Config{Region: "us-east-1", Profile: "test-sso"}
-	adapter, err := newBedrockOpenAIChatCompletionsAdapter(cfg, func(_ context.Context, got awsauth.Config) (bedrockruntime.Client, error) {
+	adapter, err := newBedrockOpenAIChatCompletionsAdapter(cfg, "", func(_ context.Context, got awsauth.Config) (bedrockruntime.Client, error) {
 		if diff := cmp.Diff(cfg, got); diff != "" {
 			t.Errorf("AWS config mismatch (-want +got):\n%s", diff)
 		}
@@ -245,7 +245,7 @@ func TestBedrockChatInvalidConfig(t *testing.T) {
 			t.Errorf("constructor(%+v): got = %v, want = ErrInvalidAdapter", cfg, err)
 		}
 	}
-	if _, err := newBedrockOpenAIChatCompletionsAdapter(awsauth.Config{Region: "us-east-1"}, nil); !errors.Is(err, ErrInvalidAdapter) {
+	if _, err := newBedrockOpenAIChatCompletionsAdapter(awsauth.Config{Region: "us-east-1"}, "", nil); !errors.Is(err, ErrInvalidAdapter) {
 		t.Errorf("nil factory: got = %v, want = ErrInvalidAdapter", err)
 	}
 }
@@ -253,7 +253,7 @@ func TestBedrockChatInvalidConfig(t *testing.T) {
 func TestBedrockChatFactoryIsLazyAndPropagatesFailure(t *testing.T) {
 	calls := 0
 	wantErr := errors.New("test credential validation failure")
-	adapter, err := newBedrockOpenAIChatCompletionsAdapter(awsauth.Config{Region: "us-east-1"}, func(context.Context, awsauth.Config) (bedrockruntime.Client, error) {
+	adapter, err := newBedrockOpenAIChatCompletionsAdapter(awsauth.Config{Region: "us-east-1"}, "", func(context.Context, awsauth.Config) (bedrockruntime.Client, error) {
 		calls++
 		return nil, wantErr
 	})
