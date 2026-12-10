@@ -75,7 +75,7 @@ func TestReviewBodyFingerprintRefusesTruncatedBody(t *testing.T) {
 		review(2, prefix+"\nAlso a new security concern."),
 		review(3, "Please update the README."),
 	}}
-	findings := collectReviewBodyFindings(t.Context(), "head", reviews, map[string]struct{}{"reviewbot[bot]": {}})
+	findings := collectReviewBodyFindings(t.Context(), "head", reviews, map[string]struct{}{"reviewbot[bot]": {}}, gqlReviewThreadsConnection{})
 	if len(findings) != 3 {
 		t.Fatalf("findings = %d, want 3", len(findings))
 	}

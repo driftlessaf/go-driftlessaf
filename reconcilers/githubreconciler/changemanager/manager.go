@@ -1,5 +1,5 @@
 /*
-Copyright 2025 Chainguard, Inc.
+Copyright 2026 Chainguard, Inc.
 SPDX-License-Identifier: Apache-2.0
 */
 
@@ -51,6 +51,15 @@ func WithRepo[T any](repo string) Option[T] {
 func WithFindingsIteration[T any]() Option[T] {
 	return func(cm *CM[T]) {
 		cm.handlesFindings = true
+	}
+}
+
+// WithCompleteReviewBodies requires a complete review-body listing, up to 1,000
+// reviews, before opening a session. Pagination errors or larger histories fail
+// the session. Without it, only the newest 100 reviews are collected.
+func WithCompleteReviewBodies[T any]() Option[T] {
+	return func(cm *CM[T]) {
+		cm.completeReviewBodies = true
 	}
 }
 
@@ -416,6 +425,7 @@ type CM[T any] struct {
 	owner                         string
 	repo                          string
 	handlesFindings               bool
+	completeReviewBodies          bool
 	findingReplies                bool
 	maxCommits                    int
 	excludeMergeCommitsFromBudget bool
@@ -525,6 +535,7 @@ type gqlThreadComment struct {
 	Body              string
 	Url               string
 	Commit            struct{ Oid string }
+	PullRequestReview struct{ DatabaseId int64 }
 	CreatedAt         string
 	// ViewerDidAuthor reports whether the authenticated token (this bot's
 	// installation) wrote the comment, so a thread the bot answered can be told
@@ -549,7 +560,8 @@ type gqlReviewThread struct {
 	Path       string
 	Line       int
 	Comments   struct {
-		Nodes []gqlThreadComment
+		Nodes    []gqlThreadComment
+		PageInfo struct{ HasNextPage bool }
 	} `graphql:"comments(first: 100)"`
 }
 
@@ -571,12 +583,13 @@ type gqlReviewBodyNode struct {
 	Url               string
 	SubmittedAt       string
 	Commit            struct{ Oid string }
+	Comments          struct{ TotalCount int }
 }
 
 type gqlReviewBodiesConnection struct {
 	PageInfo struct {
-		HasNextPage bool
-		EndCursor   string
+		HasPreviousPage bool
+		StartCursor     string
 	}
 	Nodes []gqlReviewBodyNode
 }
@@ -909,6 +922,13 @@ func (cm *CM[T]) NewSession(
 			}
 		}
 
+		if cm.completeReviewBodies {
+			pr.Reviews, err = completeReviewBodies(ctx, gqlClient, owner, repo, pr.Number, pr.HeadRefOid, pr.Reviews)
+			if err != nil {
+				return nil, fmt.Errorf("collecting review bodies: %w", err)
+			}
+		}
+
 		// Collect all check runs, handling pagination
 		if !sc.skipChecks && pr.checks != nil {
 			var err error
@@ -927,7 +947,7 @@ func (cm *CM[T]) NewSession(
 		awaitingReviewThreads = awaiting
 
 		// Collect review body findings from trusted authors on the current commit
-		findings = append(findings, collectReviewBodyFindings(ctx, pr.HeadRefOid, pr.Reviews, cm.trustedReviewAuthors)...)
+		findings = append(findings, collectReviewBodyFindings(ctx, pr.HeadRefOid, pr.Reviews, cm.trustedReviewAuthors, pr.ReviewThreads)...)
 
 		// Collect conversation comments from trusted authors, for a manager that
 		// asked for them. A pull request with this manager's skip label is left
@@ -1117,11 +1137,25 @@ func ownThreadReply(c gqlThreadComment, replyMarker string) bool {
 const reviewBodyIdentifierPrefix = "review-body:"
 
 // collectReviewBodyFindings extracts findings from non-empty review bodies by trusted
-// authors on the current commit. Review bodies lack a resolution concept, so they are
-// filtered by commit association: once the bot pushes a new commit, old bodies drop out.
+// authors on the current commit, excluding approvals, dismissed reviews and
+// Checks' status or redundant inline summaries. Other bodies are filtered by
+// commit association: once the bot pushes a new commit, old bodies drop out.
 // trustedAuthors names logins trusted regardless of association (see authorTrusted).
-func collectReviewBodyFindings(ctx context.Context, headRefOid string, reviews gqlReviewBodiesConnection, trustedAuthors map[string]struct{}) []callbacks.Finding {
+func collectReviewBodyFindings(ctx context.Context, headRefOid string, reviews gqlReviewBodiesConnection, trustedAuthors map[string]struct{}, threads gqlReviewThreadsConnection) []callbacks.Finding {
 	var findings []callbacks.Finding
+	// Count the inline comments actually loaded, including answered and resolved
+	// threads. A summary is redundant only when all its inline comments are
+	// present; a truncated thread listing must retain the body as a fallback.
+	inlineComments := make(map[int64]int)
+	for _, thread := range threads.Nodes {
+		if thread.Comments.PageInfo.HasNextPage {
+			// An unread reply could reopen a thread the bot answered earlier.
+			continue
+		}
+		for _, comment := range thread.Comments.Nodes {
+			inlineComments[comment.PullRequestReview.DatabaseId]++
+		}
+	}
 
 	for _, review := range reviews.Nodes {
 		// An empty body carries nothing to act on regardless of who wrote it.
@@ -1136,8 +1170,11 @@ func collectReviewBodyFindings(ctx context.Context, headRefOid string, reviews g
 		// asks for nothing. Treating it as a finding sends the fixer after
 		// work that does not exist. Comments left on lines as part of an
 		// approval still arrive as review-thread findings.
-		if review.State == "APPROVED" {
-			clog.DebugContextf(ctx, "Skipping approving review body author=%s", review.Author.Login)
+		// Dismissed feedback is no longer current, including a withdrawn gate
+		// approval whose body still says it approved. Inline comments continue
+		// through the independent thread collector.
+		if review.State == "APPROVED" || review.State == "DISMISSED" {
+			clog.DebugContextf(ctx, "Skipping inactive review body author=%s state=%s", review.Author.Login, review.State)
 			continue
 		}
 		if !authorTrusted(review.AuthorAssociation, review.Author.Login, review.Author.Typename, trustedAuthors) {
@@ -1146,6 +1183,9 @@ func collectReviewBodyFindings(ctx context.Context, headRefOid string, reviews g
 		}
 		if review.Commit.Oid != headRefOid {
 			clog.DebugContextf(ctx, "Skipping review body on stale commit author=%s commit=%s head=%s", review.Author.Login, review.Commit.Oid, headRefOid)
+			continue
+		}
+		if checksStatusOnly(review, inlineComments[review.DatabaseId]) {
 			continue
 		}
 
@@ -1182,7 +1222,8 @@ type prInfoFields struct {
 		}
 	} `graphql:"assignees(first: 100)"`
 	ReviewThreads gqlReviewThreadsConnection `graphql:"reviewThreads(first: 100)"`
-	Reviews       gqlReviewBodiesConnection  `graphql:"reviews(first: 100)"`
+	// WithCompleteReviewBodies reads older pages after this newest page.
+	Reviews gqlReviewBodiesConnection `graphql:"reviews(last: 100)"`
 }
 
 // prInfo is the open pull request found by GetPRInfo.

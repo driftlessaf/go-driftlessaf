@@ -8,9 +8,100 @@ package changemanager
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
+
+// checksStatusOnly recognizes Checks' status reviews and summaries whose inline
+// comments are all covered by the thread collector. Answered or resolved threads
+// then settle the feedback without a commit. Quoted findings, fallback lists and
+// unfamiliar extra content still reach the fixer. An "open threads" title is a
+// follow-up on earlier threads; its summary is discarded only when the
+// publisher explicitly classifies it as an overview.
+func checksStatusOnly(review gqlReviewBodyNode, inlineComments int) bool {
+	if (review.State != "COMMENTED" && review.State != "CHANGES_REQUESTED") || displayReviewAuthor(review.Author.Login, review.Author.Typename) != "chainguard[bot]" {
+		return false
+	}
+	header, summary, _ := strings.Cut(review.Body, "\n")
+	_, verdict, _ := strings.Cut(header, "** · ")
+	if !strings.HasPrefix(header, "**reviewer/") {
+		return false
+	}
+	summary, ok := strings.CutPrefix(summary, "\n")
+	if !ok {
+		return false
+	}
+	_, extra, _ := strings.Cut(summary, "\n")
+	// Only the publisher knows which changed files have no commentable line.
+	// Require its classification for ambiguous titles. Legacy approvals and
+	// human-only holds have no independent summary finding, but their extra
+	// content must still pass the metadata check, including unfamiliar markers.
+	classification, metadata, _ := strings.Cut(strings.TrimSpace(extra), "\n")
+	if classification != "<!-- checks:summary:v1:overview -->" {
+		if verdict != "Approved" && verdict != "Needs a person's approval" {
+			return false
+		}
+		metadata = extra
+	}
+	if !checksMetadataOnly(strings.TrimSpace(metadata), verdict) {
+		return false
+	}
+	count, unit, _ := strings.Cut(verdict, " open ")
+	n, err := strconv.Atoi(count)
+	openStatus := err == nil && ((n == 1 && unit == "thread") || (n > 1 && unit == "threads"))
+	inlineCovered := review.DatabaseId > 0 && review.Comments.TotalCount > 0 && inlineComments == review.Comments.TotalCount
+	return (review.State == "COMMENTED" && (verdict == "Approved" || verdict == "Needs a person's approval" || openStatus)) ||
+		((verdict == "Commented" || verdict == "Changes requested") && inlineCovered)
+}
+
+// checksMetadataOnly accepts the publisher's dropped count and approval note
+// about earlier threads. These add no finding beyond
+// the threads themselves. A non-approving review with a dropped count keeps
+// its summary, which may describe the finding that could not be posted inline.
+// Repeat notices are metadata only for Approved; a non-approving repeat can
+// reject a refutation without posting a new inline comment.
+func checksMetadataOnly(extra, verdict string) bool {
+	var dropped, repeated, noted bool
+	for line := range strings.SplitSeq(extra, "\n") {
+		if line == "" {
+			continue
+		}
+		if noted {
+			return false
+		}
+		if verdict == "Approved" && checksApprovalNoteRE.MatchString(line) {
+			noted = true
+			continue
+		}
+		if verdict == "Approved" && !repeated && checksRepeatedFindingsRE.MatchString(line) {
+			repeated = true
+			continue
+		}
+		count, notice, _ := strings.Cut(line, " ")
+		n, err := strconv.Atoi(count)
+		droppedCount := (n == 1 && notice == "finding was dropped for not sitting on a line of the diff.") ||
+			(n > 1 && notice == "findings were dropped for not sitting on a line of the diff.")
+		if verdict != "Approved" || dropped || repeated || err != nil || !droppedCount {
+			return false
+		}
+		dropped = true
+	}
+	return true
+}
+
+// These fragments match leftOpenNote and approveNote in Checks. Locations are
+// metadata, bounded by the publisher; text after the note is not metadata.
+const (
+	checksNotePlaces = `(?:: [^\r\n]+:[0-9]+(?:, and [1-9][0-9]* more)?)?\.`
+	checksOpenNote   = `Approved with [1-9][0-9]* earlier findings? of mine still open, with no reply` + checksNotePlaces
+	checksFixedNote  = "[1-9][0-9]* earlier findings? of mine fixed at `[0-9a-f]{7}`, (?:its thread|their threads) unresolved" + checksNotePlaces
+	checksUnreadNote = `I could not read all my earlier findings\.`
+)
+
+var checksApprovalNoteRE = regexp.MustCompile(`^(?:(?:` + checksOpenNote + `(?: I judged ` + checksFixedNote + `)?|Approved; I judged ` + checksFixedNote + `|Approved; I could not read my earlier findings to say which are still open\.)(?: ` + checksUnreadNote + `)?|` + checksUnreadNote + `)$`)
+
+var checksRepeatedFindingsRE = regexp.MustCompile(`^(?:1 finding is still open in its thread|[1-9][0-9]* findings are still open in their thread), not posted again\.$`)
 
 const (
 	// maxQuotedBodyBytes bounds a single quoted comment or review body before

@@ -301,13 +301,84 @@ func TestCollectReviewBodyFindings(t *testing.T) {
 	)
 	allowBot := map[string]struct{}{botAllow: {}}
 
+	checksAllow := map[string]struct{}{"chainguard[bot]": {}}
+	inlineSummary := reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** · Commented\n\nHandle the error.\n\n<!-- checks:summary:v1:overview -->\n", head, "https://gh/checks")
+	inlineSummary.Comments.TotalCount = 1
+	inlineWithDropped := inlineSummary
+	inlineWithDropped.Body = "**reviewer/go** · Changes requested\n\nAn off-diff high finding also needs repair.\n\n<!-- checks:summary:v1:overview -->\n\n1 finding was dropped for not sitting on a line of the diff.\n"
+	inlineComment := threadComment("chainguard", "Bot", "NONE", "Handle the error.", "https://gh/checks/thread")
+	inlineComment.PullRequestReview.DatabaseId = inlineSummary.DatabaseId
+	coveredThread := thread("covered", false, inlineComment)
+	otherReviewComment := inlineComment
+	otherReviewComment.PullRequestReview.DatabaseId++
+	otherReviewThread := thread("other-review", false, otherReviewComment)
+	partialThread := thread("partial", false, inlineComment)
+	partialThread.Comments.PageInfo.HasNextPage = true
+
 	tests := []struct {
 		name      string
 		reviews   []gqlReviewBodyNode
+		threads   []gqlReviewThread
 		allowlist map[string]struct{}
 		wantCount int
 		wantName  string
 	}{
+		{
+			name:      "Checks inline summary covered by its thread",
+			reviews:   []gqlReviewBodyNode{inlineSummary},
+			threads:   []gqlReviewThread{coveredThread},
+			allowlist: checksAllow,
+		},
+		{
+			name:      "Checks inline summary not covered by another review's thread",
+			reviews:   []gqlReviewBodyNode{inlineSummary},
+			threads:   []gqlReviewThread{otherReviewThread},
+			allowlist: checksAllow,
+			wantCount: 1,
+		},
+		{
+			name:      "Checks inline summary retained for a partial comment listing",
+			reviews:   []gqlReviewBodyNode{inlineSummary},
+			threads:   []gqlReviewThread{partialThread},
+			allowlist: checksAllow,
+			wantCount: 1,
+		},
+		{name: "judged fixed note", reviews: []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** · Approved\n\nsum\n\n<!-- checks:summary:v1:overview -->\n\nApproved; I judged 2 earlier findings of mine fixed at `abc1234`, their threads unresolved: a.go:3, b.go:9.\n", head, "https://gh/checks")}, allowlist: checksAllow},
+		{name: "one judged fixed count", reviews: []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** · Approved\n\nsum\n\n<!-- checks:summary:v1:overview -->\n\nApproved; I judged 1 earlier finding of mine fixed at `abc1234`, its thread unresolved.\n", head, "https://gh/checks")}, allowlist: checksAllow},
+		{name: "open findings count", reviews: []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** · Approved\n\nsum\n\n<!-- checks:summary:v1:overview -->\n\nApproved with 2 earlier findings of mine still open, with no reply.\n", head, "https://gh/checks")}, allowlist: checksAllow},
+		{name: "open findings more places", reviews: []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** · Approved\n\nsum\n\n<!-- checks:summary:v1:overview -->\n\nApproved with 7 earlier findings of mine still open, with no reply: a.go:1, b.go:2, c.go:3, d.go:4, e.go:5, and 2 more.\n", head, "https://gh/checks")}, allowlist: checksAllow},
+		{name: "mixed earlier findings", reviews: []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** · Approved\n\nsum\n\n<!-- checks:summary:v1:overview -->\n\nApproved with 1 earlier finding of mine still open, with no reply: a.go:3. I judged 1 earlier finding of mine fixed at `abc1234`, its thread unresolved: b.go:9.\n", head, "https://gh/checks")}, allowlist: checksAllow},
+		{name: "unread findings note", reviews: []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** · Approved\n\nsum\n\n<!-- checks:summary:v1:overview -->\n\nApproved; I could not read my earlier findings to say which are still open.\n", head, "https://gh/checks")}, allowlist: checksAllow},
+		{name: "partial findings note", reviews: []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** · Approved\n\nsum\n\n<!-- checks:summary:v1:overview -->\n\nI could not read all my earlier findings.\n", head, "https://gh/checks")}, allowlist: checksAllow},
+		{name: "open and partial findings note", reviews: []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** · Approved\n\nsum\n\n<!-- checks:summary:v1:overview -->\n\nApproved with 1 earlier finding of mine still open, with no reply: a.go:3. I could not read all my earlier findings.\n", head, "https://gh/checks")}, allowlist: checksAllow},
+		{name: "dropped count and earlier findings note", reviews: []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** · Approved\n\nsum\n\n<!-- checks:summary:v1:overview -->\n\n1 finding was dropped for not sitting on a line of the diff.\n\nApproved; I judged 2 earlier findings of mine fixed at `abc1234`, their threads unresolved: a.go:3, b.go:9.\n", head, "https://gh/checks")}, allowlist: checksAllow},
+		{name: "earlier findings note with unfamiliar trailing text", reviews: []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** · Approved\n\nsum\n\n<!-- checks:summary:v1:overview -->\n\nApproved; I judged 2 earlier findings of mine fixed at `abc1234`, their threads unresolved: a.go:3, b.go:9.\n\nInvestigate another error.\n", head, "https://gh/checks")}, allowlist: checksAllow, wantCount: 1},
+		{name: "earlier findings note with unfamiliar same-line text", reviews: []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** · Approved\n\nsum\n\n<!-- checks:summary:v1:overview -->\n\nApproved; I judged 2 earlier findings of mine fixed at `abc1234`, their threads unresolved: a.go:3, b.go:9. Investigate another error.\n", head, "https://gh/checks")}, allowlist: checksAllow, wantCount: 1},
+		{name: "quoted dropped finding and earlier findings note", reviews: []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** · Approved\n\nsum\n\n<!-- checks:summary:v1:overview -->\n\n1 finding was dropped for not sitting on a line of the diff:\n\n> other.go:3 (high): Handle the error.\n\nApproved; I judged 2 earlier findings of mine fixed at `abc1234`, their threads unresolved: a.go:3, b.go:9.\n", head, "https://gh/checks")}, allowlist: checksAllow, wantCount: 1},
+		{name: "single repeated finding", reviews: []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** · Changes requested\n\nsum\n\n<!-- checks:summary:v1:overview -->\n\n1 finding is still open in its thread, not posted again.\n", head, "https://gh/checks")}, allowlist: checksAllow, wantCount: 1},
+		{name: "plural repeated findings", reviews: []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** · Changes requested\n\nsum\n\n<!-- checks:summary:v1:overview -->\n\n2 findings are still open in their thread, not posted again.\n", head, "https://gh/checks")}, allowlist: checksAllow, wantCount: 1},
+		{name: "repeated finding with unknown content", reviews: []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** · Changes requested\n\nsum\n\n<!-- checks:summary:v1:overview -->\n\n1 finding is still open in its thread, not posted again.\n\nHandle another failure.\n", head, "https://gh/checks")}, allowlist: checksAllow, wantCount: 1},
+		{name: "non-approving inline summary with a dropped finding retained", reviews: []gqlReviewBodyNode{inlineWithDropped}, threads: []gqlReviewThread{coveredThread}, allowlist: checksAllow, wantCount: 1},
+		{name: "approved single repeat notice", reviews: []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** · Approved\n\nsum\n\n<!-- checks:summary:v1:overview -->\n\n1 finding is still open in its thread, not posted again.\n", head, "https://gh/checks")}, allowlist: checksAllow},
+		{name: "approved plural repeat notice", reviews: []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** · Approved\n\nsum\n\n<!-- checks:summary:v1:overview -->\n\n2 findings are still open in their thread, not posted again.\n", head, "https://gh/checks")}, allowlist: checksAllow},
+		{name: "approved dropped count and repeat notice", reviews: []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** · Approved\n\nsum\n\n<!-- checks:summary:v1:overview -->\n\n1 finding was dropped for not sitting on a line of the diff.\n\n1 finding is still open in its thread, not posted again.\n", head, "https://gh/checks")}, allowlist: checksAllow},
+		{name: "approved repeat with unknown extra content", reviews: []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** · Approved\n\nsum\n\n<!-- checks:summary:v1:overview -->\n\n1 finding is still open in its thread, not posted again.\n\nHandle another failure.\n", head, "https://gh/checks")}, allowlist: checksAllow, wantCount: 1},
+		{name: "classified lineless under open title", reviews: []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** \u00b7 1 open thread\n\n`script` lost its executable bit.\n\n<!-- checks:summary:v1:finding -->\n", head, "https://gh/checks")}, allowlist: checksAllow, wantCount: 1},
+		{name: "classified lineless beside inline", reviews: []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** \u00b7 Changes requested\n\n`script` lost its executable bit.\n\n<!-- checks:summary:v1:finding -->\n", head, "https://gh/checks")}, allowlist: checksAllow, wantCount: 1},
+		{name: "classified plain-path lineless beside inline", reviews: []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** \u00b7 Changes requested\n\nhack/deploy.sh lost its executable bit.\n\n<!-- checks:summary:v1:finding -->\n", head, "https://gh/checks")}, allowlist: checksAllow, wantCount: 1},
+		{name: "legacy open title with lineless concern", reviews: []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** \u00b7 1 open thread\n\n`script` lost its executable bit.\n", head, "https://gh/checks")}, allowlist: checksAllow, wantCount: 1},
+		{name: "legacy inline summary retained", reviews: []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** \u00b7 Changes requested\n\nHandle the error.\n", head, "https://gh/checks")}, allowlist: checksAllow, wantCount: 1},
+		{name: "legacy approval settles", reviews: []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** \u00b7 Approved\n\nNo defects.\n", head, "https://gh/checks")}, allowlist: checksAllow},
+		{name: "legacy human-only hold", reviews: []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** · Needs a person's approval\n\nNot approving: a person approves this path.\n", head, "https://gh/checks")}, allowlist: checksAllow},
+		{name: "legacy hold with dropped finding retained", reviews: []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** · Needs a person's approval\n\nAn off-diff finding also needs repair.\n\n1 finding was dropped for not sitting on a line of the diff.\n", head, "https://gh/checks")}, allowlist: checksAllow, wantCount: 1},
+		{name: "classified hold with dropped finding retained", reviews: []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** · Needs a person's approval\n\nAn off-diff finding also needs repair.\n\n<!-- checks:summary:v1:overview -->\n\n1 finding was dropped for not sitting on a line of the diff.\n", head, "https://gh/checks")}, allowlist: checksAllow, wantCount: 1},
+		{name: "legacy approval with repeat note", reviews: []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** · Approved\n\nNo defects.\n\n1 finding is still open in its thread, not posted again.\n", head, "https://gh/checks")}, allowlist: checksAllow},
+		{name: "legacy approval with unfamiliar detail", reviews: []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** · Approved\n\nNo defects.\n\nHandle another failure.\n", head, "https://gh/checks")}, allowlist: checksAllow, wantCount: 1},
+		{name: "legacy hold with quoted finding", reviews: []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** · Needs a person's approval\n\nNot approving: a person approves this path.\n\n> file.go:3 (low): Handle the error.\n", head, "https://gh/checks")}, allowlist: checksAllow, wantCount: 1},
+		{name: "independent summary under approval", reviews: []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** \u00b7 Approved\n\nhack/deploy.sh is missing its executable bit.\n\n<!-- checks:summary:v1:finding -->\n", head, "https://gh/checks")}, allowlist: checksAllow, wantCount: 1},
+		{name: "unknown classification retained", reviews: []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** \u00b7 Approved\n\nNo defects.\n\n<!-- checks:summary:v1:unknown -->\n", head, "https://gh/checks")}, allowlist: checksAllow, wantCount: 1},
+		{name: "unknown metadata version retained", reviews: []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** \u00b7 Approved\n\nNo defects.\n\n<!-- checks:summary:v2:overview -->\n", head, "https://gh/checks")}, allowlist: checksAllow, wantCount: 1},
+		{name: "conflicting classifications retained", reviews: []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** \u00b7 Approved\n\nNo defects.\n\n<!-- checks:summary:v1:overview -->\n\n<!-- checks:summary:v1:finding -->\n", head, "https://gh/checks")}, allowlist: checksAllow, wantCount: 1},
 		{
 			name:      "trusted association",
 			reviews:   []gqlReviewBodyNode{reviewBody("maintainer", "User", "MEMBER", "looks off", head, "https://gh/assoc")},
@@ -350,6 +421,10 @@ func TestCollectReviewBodyFindings(t *testing.T) {
 			wantCount: 0,
 		},
 		{
+			name:    "dismissed human review body skipped",
+			reviews: []gqlReviewBodyNode{withState(reviewBody("maintainer", "User", "MEMBER", "Withdrawn feedback.", head, "https://gh/dismissed"), "DISMISSED")},
+		},
+		{
 			name:      "changes-requested review body kept",
 			reviews:   []gqlReviewBodyNode{withState(reviewBody("maintainer", "User", "MEMBER", "drop the capabilities block", head, "https://gh/changes"), "CHANGES_REQUESTED")},
 			allowlist: nil,
@@ -367,6 +442,96 @@ func TestCollectReviewBodyFindings(t *testing.T) {
 			wantName:  "@commenter",
 		},
 		{
+			name:      "Checks GraphQL approval comment skipped",
+			reviews:   []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** · Approved\n\nNo defects.\n\n<!-- checks:summary:v1:overview -->\n", head, "https://gh/checks")},
+			allowlist: map[string]struct{}{"chainguard[bot]": {}},
+		},
+		{
+			name:      "Checks approval with a dropped count skipped",
+			reviews:   []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** · Approved\n\nNo blocking defects.\n\n<!-- checks:summary:v1:overview -->\n\n1 finding was dropped for not sitting on a line of the diff.\n", head, "https://gh/checks")},
+			allowlist: map[string]struct{}{"chainguard[bot]": {}},
+		},
+		{
+			name:      "Checks approval with a plural dropped count skipped",
+			reviews:   []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** · Approved\n\nNo blocking defects.\n\n<!-- checks:summary:v1:overview -->\n\n2 findings were dropped for not sitting on a line of the diff.\n", head, "https://gh/checks")},
+			allowlist: map[string]struct{}{"chainguard[bot]": {}},
+		},
+		{
+			name:      "Checks quoted dropped finding preserved",
+			reviews:   []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/security** · Approved\n\nNo blocking defects.\n\n<!-- checks:summary:v1:overview -->\n\n1 finding was dropped for not sitting on a line of the diff:\n\n> file.go:3 (low): Handle the error.\n", head, "https://gh/checks")},
+			allowlist: map[string]struct{}{"chainguard[bot]": {}},
+			wantCount: 1,
+		},
+		{
+			name:      "Checks approval with unknown extra content preserved",
+			reviews:   []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** · Approved\n\nNo blocking defects.\n\n<!-- checks:summary:v1:overview -->\n\nAdditional review detail in an unfamiliar format.\n", head, "https://gh/checks")},
+			allowlist: map[string]struct{}{"chainguard[bot]": {}},
+			wantCount: 1,
+		},
+		{
+			name:      "Checks empty summary with dropped notice skipped",
+			reviews:   []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** · Approved\n\n\n\n<!-- checks:summary:v1:overview -->\n\n1 finding was dropped for not sitting on a line of the diff.\n", head, "https://gh/checks")},
+			allowlist: map[string]struct{}{"chainguard[bot]": {}},
+		},
+		{
+			name:      "Checks empty summary with quoted finding preserved",
+			reviews:   []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/security** · Approved\n\n\n\n<!-- checks:summary:v1:overview -->\n\n1 finding was dropped for not sitting on a line of the diff:\n\n> file.go:3 (low): Handle the error.\n", head, "https://gh/checks")},
+			allowlist: map[string]struct{}{"chainguard[bot]": {}},
+			wantCount: 1,
+		},
+		{
+			name:      "Checks native change request preserved",
+			reviews:   []gqlReviewBodyNode{withState(reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** · Approved\n\nInvestigate the error.\n\n<!-- checks:summary:v1:overview -->\n", head, "https://gh/checks"), "CHANGES_REQUESTED")},
+			allowlist: map[string]struct{}{"chainguard[bot]": {}},
+			wantCount: 1,
+		},
+		{
+			name:      "Checks REST approval comment skipped",
+			reviews:   []gqlReviewBodyNode{reviewBody("chainguard[bot]", "Bot", "NONE", "**reviewer/go** · Approved\n\nNo defects.\n\n<!-- checks:summary:v1:overview -->\n", head, "https://gh/checks")},
+			allowlist: map[string]struct{}{"chainguard[bot]": {}},
+		},
+		{
+			name:      "Checks human-only hold skipped",
+			reviews:   []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** · Needs a person's approval\n\nNot approving: a person approves this path.\n\n<!-- checks:summary:v1:overview -->\n", head, "https://gh/checks")},
+			allowlist: map[string]struct{}{"chainguard[bot]": {}},
+		},
+		{
+			name:      "Checks changes requested preserved",
+			reviews:   []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** · Changes requested\n\nHandle the failed write.\n\n<!-- checks:summary:v1:overview -->\n", head, "https://gh/checks")},
+			allowlist: map[string]struct{}{"chainguard[bot]": {}},
+			wantCount: 1,
+		},
+		{
+			name:      "Checks lineless comment preserved",
+			reviews:   []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** · Commented\n\n`script` lost its executable bit.\n\n<!-- checks:summary:v1:overview -->\n", head, "https://gh/checks")},
+			allowlist: map[string]struct{}{"chainguard[bot]": {}},
+			wantCount: 1,
+		},
+		{
+			name:      "Checks approving body fallback findings preserved",
+			reviews:   []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "**reviewer/go** · Approved\n\nNo blocking defects.\n\n<!-- checks:summary:v1:overview -->\n\n---\n`file.go` line 3:\n\nHandle the error.\n", head, "https://gh/checks")},
+			allowlist: map[string]struct{}{"chainguard[bot]": {}},
+			wantCount: 1,
+		},
+		{
+			name:      "Checks unknown header preserved",
+			reviews:   []gqlReviewBodyNode{reviewBody("chainguard", "Bot", "NONE", "Updated reviewer verdict\n\nNeeds investigation.\n", head, "https://gh/checks")},
+			allowlist: map[string]struct{}{"chainguard[bot]": {}},
+			wantCount: 1,
+		},
+		{
+			name:      "human lookalike quoting Checks approval preserved",
+			reviews:   []gqlReviewBodyNode{reviewBody("chainguard", "User", "MEMBER", "**reviewer/go** · Approved\n\nBut please investigate the error.\n\n<!-- checks:summary:v1:overview -->\n", head, "https://gh/human")},
+			allowlist: map[string]struct{}{"chainguard[bot]": {}},
+			wantCount: 1,
+		},
+		{
+			name:      "other trusted bot quoting Checks approval preserved",
+			reviews:   []gqlReviewBodyNode{reviewBody(botLogin, "Bot", "NONE", "**reviewer/go** · Approved\n\nBut please investigate the error.\n\n<!-- checks:summary:v1:overview -->\n", head, "https://gh/other")},
+			allowlist: allowBot,
+			wantCount: 1,
+		},
+		{
 			name:      "stale commit skipped",
 			reviews:   []gqlReviewBodyNode{reviewBody("maintainer", "User", "MEMBER", "on old commit", "othersha", "https://gh/stale")},
 			allowlist: nil,
@@ -377,7 +542,7 @@ func TestCollectReviewBodyFindings(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			conn := gqlReviewBodiesConnection{Nodes: tc.reviews}
-			got := collectReviewBodyFindings(t.Context(), head, conn, tc.allowlist)
+			got := collectReviewBodyFindings(t.Context(), head, conn, tc.allowlist, gqlReviewThreadsConnection{Nodes: tc.threads})
 			if len(got) != tc.wantCount {
 				t.Fatalf("finding count: got = %d, want = %d (%+v)", len(got), tc.wantCount, got)
 			}

@@ -28,7 +28,7 @@ func TestTruncatedReviewBodyTailReadableThroughLogs(t *testing.T) {
 		return n
 	}
 	reviews := gqlReviewBodiesConnection{Nodes: []gqlReviewBodyNode{review(1, body), review(2, "short")}}
-	findings := collectReviewBodyFindings(t.Context(), "head", reviews, map[string]struct{}{"reviewbot[bot]": {}})
+	findings := collectReviewBodyFindings(t.Context(), "head", reviews, map[string]struct{}{"reviewbot[bot]": {}}, gqlReviewThreadsConnection{})
 	s := &Session[struct{}]{findings: findings, reviewBodies: newReviewBodyReader(reviews), manager: &CM[struct{}]{fullReviewBodyLogs: true}}
 	cbs := s.FindingCallbacks()
 
@@ -74,7 +74,7 @@ func TestFindingsFullTextUsesCollectionBoundary(t *testing.T) {
 	for _, tail := range []string{"", "a", "b"} {
 		review.Body = prefix + tail
 		reviews := gqlReviewBodiesConnection{Nodes: []gqlReviewBodyNode{review}}
-		findings := collectReviewBodyFindings(t.Context(), "head", reviews, map[string]struct{}{"reviewbot[bot]": {}})
+		findings := collectReviewBodyFindings(t.Context(), "head", reviews, map[string]struct{}{"reviewbot[bot]": {}}, gqlReviewThreadsConnection{})
 		s := &Session[struct{}]{findings: findings}
 		if got := s.FindingsFullText(); (got == nil) != (tail != "") {
 			t.Fatalf("unavailable raw body, tail %q: got nil = %t", tail, got == nil)
@@ -162,7 +162,7 @@ func TestTruncatedReviewBodyLogsDefaultToPreview(t *testing.T) {
 	review.Author.Typename = "Bot"
 	review.Commit.Oid = "head"
 	reviews := gqlReviewBodiesConnection{Nodes: []gqlReviewBodyNode{review}}
-	findings := collectReviewBodyFindings(t.Context(), "head", reviews, map[string]struct{}{"reviewbot[bot]": {}})
+	findings := collectReviewBodyFindings(t.Context(), "head", reviews, map[string]struct{}{"reviewbot[bot]": {}}, gqlReviewThreadsConnection{})
 	s := &Session[struct{}]{findings: findings, reviewBodies: newReviewBodyReader(reviews), manager: &CM[struct{}]{}}
 
 	logs, err := s.FindingCallbacks().GetLogs(t.Context(), callbacks.FindingKindReview, "review-body:1")
