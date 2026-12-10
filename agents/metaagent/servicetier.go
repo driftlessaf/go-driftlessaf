@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"chainguard.dev/driftlessaf/agents/modelrouter"
-	"github.com/openai/openai-go/v3/option"
 )
 
 // ErrUnsupportedServiceTier reports a route that a backend's service tier
@@ -64,11 +63,7 @@ type tierSupport struct {
 // route. Serving a tier also needs the provider's adapter to request it, as
 // newVertexFlexGoogleGenAIAdapter does for Vertex AI Flex PayGo.
 var serviceTierSupport = map[ServiceTier][]tierSupport{
-	ServiceTierFlex: {
-		{provider: modelrouter.ProviderVertexAI, protocol: modelrouter.ProtocolGoogleGenAI, serves: vertexFlexServes},
-		{provider: modelrouter.ProviderAWSBedrock, protocol: modelrouter.ProtocolOpenAIChatCompletions, serves: bedrockFlexServes},
-		{provider: modelrouter.ProviderAWSBedrock, protocol: modelrouter.ProtocolOpenAIResponses, serves: bedrockFlexServes},
-	},
+	ServiceTierFlex: {{provider: modelrouter.ProviderVertexAI, protocol: modelrouter.ProtocolGoogleGenAI, serves: vertexFlexServes}},
 }
 
 // checkServiceTier returns an error wrapping ErrUnsupportedServiceTier when
@@ -141,33 +136,4 @@ func googlePublisherModel(name string) (string, bool) {
 		return "", false
 	}
 	return model, true
-}
-
-// bedrockFlexModels are the Bedrock model and inference profile IDs whose
-// model cards list the Flex service tier. No Anthropic model on Bedrock
-// serves Flex.
-// See: https://docs.aws.amazon.com/bedrock/latest/userguide/service-tiers-inference.html
-var bedrockFlexModels = []string{
-	"amazon.ergo-1.0",
-	"us.amazon.ergo-1.0",
-	"global.amazon.ergo-1.0",
-}
-
-// bedrockFlexServes reports whether Bedrock serves the plan's provider model
-// ID on Flex.
-func bedrockFlexServes(plan modelrouter.Plan) bool {
-	return slices.Contains(bedrockFlexModels, plan.ProviderModelID())
-}
-
-// bedrockServiceTierOptions sets the Bedrock service_tier request field for
-// tier. An unset tier sends nothing, and Standard sends Bedrock's "default".
-func bedrockServiceTierOptions(tier ServiceTier) []option.RequestOption {
-	switch tier {
-	case "":
-		return nil
-	case ServiceTierStandard:
-		return []option.RequestOption{option.WithJSONSet("service_tier", "default")}
-	default:
-		return []option.RequestOption{option.WithJSONSet("service_tier", string(tier))}
-	}
 }

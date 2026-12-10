@@ -10,7 +10,6 @@ import (
 
 	"chainguard.dev/driftlessaf/agents/agenttrace"
 	"chainguard.dev/driftlessaf/agents/awsauth"
-	"chainguard.dev/driftlessaf/agents/internal/bedrockruntime"
 	"chainguard.dev/driftlessaf/agents/modelrouter"
 )
 
@@ -21,10 +20,10 @@ import (
 // The returned router is safe for concurrent use. Mantle requires a separate
 // router built with NewBedrockAnthropicMessagesAdapter and NewRouterWithAdapters.
 func NewBedrockRuntimeRouter(cfg awsauth.Config, routes ...modelrouter.Route) (*Router, error) {
-	return newBedrockRuntimeRouter(cfg, nil, "", bedrockruntime.New, routes...)
+	return newBedrockRuntimeRouter(cfg, nil, routes...)
 }
 
-func newBedrockRuntimeRouter(cfg awsauth.Config, systemOne SystemOneAdapter, tier ServiceTier, newTransport bedrockRuntimeFactory, routes ...modelrouter.Route) (*Router, error) {
+func newBedrockRuntimeRouter(cfg awsauth.Config, systemOne SystemOneAdapter, routes ...modelrouter.Route) (*Router, error) {
 	if len(routes) == 0 {
 		return nil, fmt.Errorf("%w: Bedrock Runtime router requires at least one declared route", ErrInvalidRouter)
 	}
@@ -55,7 +54,7 @@ func newBedrockRuntimeRouter(cfg awsauth.Config, systemOne SystemOneAdapter, tie
 			if adapters.OpenAIChatCompletions != nil {
 				continue
 			}
-			adapter, err := newBedrockOpenAIChatCompletionsAdapter(cfg, tier, newTransport)
+			adapter, err := NewBedrockOpenAIChatCompletionsAdapter(cfg)
 			if err != nil {
 				return nil, err
 			}
@@ -64,7 +63,7 @@ func newBedrockRuntimeRouter(cfg awsauth.Config, systemOne SystemOneAdapter, tie
 			if adapters.OpenAIResponses != nil {
 				continue
 			}
-			adapter, err := newBedrockOpenAIResponsesAdapter(cfg, tier, newTransport)
+			adapter, err := NewBedrockOpenAIResponsesAdapter(cfg)
 			if err != nil {
 				return nil, err
 			}

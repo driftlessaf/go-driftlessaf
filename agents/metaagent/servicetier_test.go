@@ -62,17 +62,7 @@ func TestCheckServiceTier(t *testing.T) {
 	openAIGemini := vertex(modelrouter.ProtocolOpenAIChatCompletions, "google/gemini-3.5-flash", "google/gemini-3.5-flash")
 	bedrock := routedTestRoute(modelrouter.Selection{Provider: modelrouter.ProviderAWSBedrock, LogicalModel: "claude-opus-5-5"},
 		modelrouter.ProtocolAnthropicMessages, "us.anthropic.claude-opus-5-5")
-	onBedrock := func(protocol modelrouter.Protocol, model, providerModelID string) modelrouter.Route {
-		return routedTestRoute(modelrouter.Selection{Provider: modelrouter.ProviderAWSBedrock, LogicalModel: model}, protocol, providerModelID)
-	}
-	ergoChat := onBedrock(modelrouter.ProtocolOpenAIChatCompletions, "ergo-1.0", "us.amazon.ergo-1.0")
-	ergoGlobal := onBedrock(modelrouter.ProtocolOpenAIChatCompletions, "ergo-1.0-global", "global.amazon.ergo-1.0")
-	ergoBase := onBedrock(modelrouter.ProtocolOpenAIChatCompletions, "ergo-1.0-base", "amazon.ergo-1.0")
-	ergoResponses := onBedrock(modelrouter.ProtocolOpenAIResponses, "ergo-1.0-responses", "us.amazon.ergo-1.0")
-	ergoEU := onBedrock(modelrouter.ProtocolOpenAIChatCompletions, "ergo-1.0-eu", "eu.amazon.ergo-1.0")
-	gptChat := onBedrock(modelrouter.ProtocolOpenAIChatCompletions, "gpt-6.1-terra", "us.openai.gpt-6.1-terra")
-	registry := mustRouteRegistry(t, gemini3, gemini3Qualified, gemini3Unlisted, gemini2, otherPublisher, googleShort, fullName, regionalFullName, fullShortName, registryModel, alias, unlistedBehindListed, gemini4, gemini4Behind3, embedding, claude, openAIGemini, bedrock,
-		ergoChat, ergoGlobal, ergoBase, ergoResponses, ergoEU, gptChat)
+	registry := mustRouteRegistry(t, gemini3, gemini3Qualified, gemini3Unlisted, gemini2, otherPublisher, googleShort, fullName, regionalFullName, fullShortName, registryModel, alias, unlistedBehindListed, gemini4, gemini4Behind3, embedding, claude, openAIGemini, bedrock)
 
 	for _, tc := range []struct {
 		name    string
@@ -101,15 +91,7 @@ func TestCheckServiceTier(t *testing.T) {
 		{name: "flex refuses an embedding model", tier: ServiceTierFlex, route: embedding, wantErr: true},
 		{name: "flex refuses Claude on Vertex AI", tier: ServiceTierFlex, route: claude, wantErr: true},
 		{name: "flex refuses Gemini on OpenAI Chat Completions", tier: ServiceTierFlex, route: openAIGemini, wantErr: true},
-		{name: "flex refuses Claude on Bedrock", tier: ServiceTierFlex, route: bedrock, wantErr: true},
-		{name: "flex serves Ergo on Bedrock Chat Completions", tier: ServiceTierFlex, route: ergoChat},
-		{name: "flex serves Ergo through the global profile", tier: ServiceTierFlex, route: ergoGlobal},
-		{name: "flex serves the Ergo base model ID", tier: ServiceTierFlex, route: ergoBase},
-		{name: "flex serves Ergo on Bedrock Responses", tier: ServiceTierFlex, route: ergoResponses},
-		{name: "flex refuses an Ergo profile Bedrock does not list", tier: ServiceTierFlex, route: ergoEU, wantErr: true},
-		{name: "flex refuses a Bedrock model that serves only standard", tier: ServiceTierFlex, route: gptChat, wantErr: true},
-		{name: "priority refuses Ergo", tier: ServiceTierPriority, route: ergoChat, wantErr: true},
-		{name: "standard serves a Bedrock model that serves only standard", tier: ServiceTierStandard, route: gptChat},
+		{name: "flex refuses Bedrock", tier: ServiceTierFlex, route: bedrock, wantErr: true},
 		{name: "priority refuses Gemini 3", tier: ServiceTierPriority, route: gemini3, wantErr: true},
 		{name: "deferred refuses Gemini 3", tier: ServiceTierDeferred, route: gemini3, wantErr: true},
 		{name: "batch refuses Gemini 3", tier: ServiceTierBatch, route: gemini3, wantErr: true},

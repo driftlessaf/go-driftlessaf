@@ -33,7 +33,7 @@ func bedrockResponsesAdapter(t *testing.T, handler http.HandlerFunc) OpenAIRespo
 	s := httptest.NewServer(handler)
 	t.Cleanup(s.Close)
 	cfg := awsauth.Config{Region: "us-west-2", Profile: "test-sso"}
-	adapter, err := newBedrockOpenAIResponsesAdapter(cfg, "", func(_ context.Context, got awsauth.Config) (bedrockruntime.Client, error) {
+	adapter, err := newBedrockOpenAIResponsesAdapter(cfg, func(_ context.Context, got awsauth.Config) (bedrockruntime.Client, error) {
 		if diff := cmp.Diff(cfg, got); diff != "" {
 			t.Errorf("AWS config (-want +got): %s", diff)
 		}
@@ -133,12 +133,12 @@ func TestBedrockResponsesConfigAndLazyFailure(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	if _, err := newBedrockOpenAIResponsesAdapter(awsauth.Config{Region: "us-west-2"}, "", nil); !errors.Is(err, ErrInvalidAdapter) {
+	if _, err := newBedrockOpenAIResponsesAdapter(awsauth.Config{Region: "us-west-2"}, nil); !errors.Is(err, ErrInvalidAdapter) {
 		t.Error(err)
 	}
 	calls := 0
 	want := errors.New("fixture credential failure")
-	adapter, err := newBedrockOpenAIResponsesAdapter(awsauth.Config{Region: "us-west-2"}, "", func(context.Context, awsauth.Config) (bedrockruntime.Client, error) { calls++; return nil, want })
+	adapter, err := newBedrockOpenAIResponsesAdapter(awsauth.Config{Region: "us-west-2"}, func(context.Context, awsauth.Config) (bedrockruntime.Client, error) { calls++; return nil, want })
 	if err != nil || calls != 0 {
 		t.Fatalf("err=%v calls=%d", err, calls)
 	}

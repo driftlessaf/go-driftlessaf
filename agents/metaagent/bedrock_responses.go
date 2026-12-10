@@ -27,10 +27,10 @@ import (
 // The adapter does not register routes, check entitlement or retention, or run
 // inference. The application must verify those prerequisites before execution.
 func NewBedrockOpenAIResponsesAdapter(cfg awsauth.Config) (OpenAIResponsesAdapter, error) {
-	return newBedrockOpenAIResponsesAdapter(cfg, "", bedrockruntime.New)
+	return newBedrockOpenAIResponsesAdapter(cfg, bedrockruntime.New)
 }
 
-func newBedrockOpenAIResponsesAdapter(cfg awsauth.Config, tier ServiceTier, newTransport bedrockRuntimeFactory) (OpenAIResponsesAdapter, error) {
+func newBedrockOpenAIResponsesAdapter(cfg awsauth.Config, newTransport bedrockRuntimeFactory) (OpenAIResponsesAdapter, error) {
 	if !bedrockruntime.ValidRegion(cfg.Region) {
 		return nil, fmt.Errorf("%w: invalid Bedrock AWS region", ErrInvalidAdapter)
 	}
@@ -45,21 +45,17 @@ func newBedrockOpenAIResponsesAdapter(cfg awsauth.Config, tier ServiceTier, newT
 			modelrouter.ProviderAWSBedrock, agenttrace.SystemBedrock, agenttrace.SystemBedrock); err != nil {
 			return OpenAIResponsesBinding{}, err
 		}
-		if err := checkServiceTier(tier, plan); err != nil {
-			return OpenAIResponsesBinding{}, fmt.Errorf("%w: %w", ErrInvalidBinding, err)
-		}
 		transport, err := newTransport(ctx, cfg)
 		if err != nil {
 			return OpenAIResponsesBinding{}, fmt.Errorf("creating Bedrock Runtime client: %w", err)
 		}
 		// Service-only construction skips NewClient's ambient OPENAI_* defaults.
 		// Only this transport can discover credentials and sign HTTP requests.
-		options := append([]option.RequestOption{
-			option.WithBaseURL(transport.Endpoint() + "/openai/v1/"),
+		return NewOpenAIResponsesBinding(plan, responses.NewResponseService(
+			option.WithBaseURL(transport.Endpoint()+"/openai/v1/"),
 			option.WithHTTPClient(transport),
 			option.WithMaxRetries(0),
 			option.WithJSONSet("store", false),
-		}, bedrockServiceTierOptions(tier)...)
-		return NewOpenAIResponsesBinding(plan, responses.NewResponseService(options...), map[string]string{"region": cfg.Region})
+		), map[string]string{"region": cfg.Region})
 	}, nil
 }
