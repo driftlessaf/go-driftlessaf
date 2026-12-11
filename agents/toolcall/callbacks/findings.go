@@ -72,6 +72,11 @@ type FindingCallbacks struct {
 	// GitHub resolveReviewThread mutation.
 	Resolve func(ctx context.Context, identifier string) error
 
+	// ResolveWithReply records a disposition and resolution as one operation.
+	// Implementations validate both before recording either and retain their
+	// publication safeguards, such as waiting for the fixing commit to push.
+	ResolveWithReply func(ctx context.Context, identifier, body string) error
+
 	// Reply posts a reply in a review thread finding's thread, e.g. a short
 	// disposition before resolving it or a refutation when leaving it open.
 	// body is the reply text; the callback bounds its length.

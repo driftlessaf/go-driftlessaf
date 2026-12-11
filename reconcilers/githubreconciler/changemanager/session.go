@@ -1225,20 +1225,20 @@ func (s *Session[T]) findingByID(kind callbacks.FindingKind, identifier string) 
 	return callbacks.Finding{}, fmt.Errorf("finding not found: %s/%s", kind, identifier)
 }
 
-// FindingCallbacks returns callbacks for fetching finding details.
+// FindingCallbacks returns finding reads and deferred review-thread actions.
 // The returned callbacks can be embedded into agent tool callbacks.
-// Since all details are pre-fetched in NewSession, this just does a lookup.
+// Finding details are pre-fetched in NewSession.
 //
 // Every callback validates its identifier against the session's own findings
 // before acting, so a caller cannot direct a GitHub read or mutation at a
 // finding this session never surfaced.
 //
-// Reply is set only when the manager enabled it (WithFindingReplies). Left nil,
-// the reply tool is not registered, so a consumer whose prompt never mentions
-// replies does not carry the capability.
+// Reply requires WithFindingReplies. ResolveWithReply additionally requires
+// WithCombinedFindingResolution so consumers can adapt their prompts, callback
+// wrappers and eval fixtures before changing their tool contract.
 //
-// Resolve and Reply do not touch GitHub when called. They queue the action on
-// the session, and Upsert applies the queue once the run's commit has been
+// Resolve, Reply and ResolveWithReply queue actions without touching GitHub.
+// Upsert applies the queue once the run's commit has been
 // pushed (a run that pushes nothing posts only its refutations), so a thread is
 // never marked fixed ahead of, or without, the change that fixes it. When Reply
 // is set, Resolve refuses a thread with no reply queued on it: a resolution
@@ -1286,13 +1286,7 @@ func (s *Session[T]) FindingCallbacks() callbacks.FindingCallbacks {
 			return matchCheckProvider(s.manager.checkProviders, f).Rerun(ctx, s.client, s.owner, s.repo, f)
 		},
 		Resolve: func(_ context.Context, identifier string) error {
-			if strings.HasPrefix(identifier, reviewBodyIdentifierPrefix) {
-				return errors.New("cannot resolve review body findings, only review thread findings can be resolved")
-			}
-			if strings.HasPrefix(identifier, conversationIdentifierPrefix) {
-				return errors.New("cannot resolve conversation comment findings, only review thread findings can be resolved")
-			}
-			if _, err := s.findingByID(callbacks.FindingKindReview, identifier); err != nil {
+			if err := s.validateThreadFinding(identifier); err != nil {
 				return err
 			}
 			if s.repliesEnabled() && !s.threads.hasReply(identifier) {
@@ -1303,6 +1297,19 @@ func (s *Session[T]) FindingCallbacks() callbacks.FindingCallbacks {
 		},
 	}
 
+	if s.repliesEnabled() && s.manager.combinedFindingResolution {
+		cb.ResolveWithReply = func(_ context.Context, identifier, body string) error {
+			if err := s.validateThreadFinding(identifier); err != nil {
+				return err
+			}
+			body = sanitizeReplyBody(body)
+			if body == "" {
+				return errors.New("empty reply body")
+			}
+			s.threads.addResolvedReply(identifier, body)
+			return nil
+		}
+	}
 	if s.repliesEnabled() {
 		cb.Reply = func(_ context.Context, identifier, body string) error {
 			if strings.HasPrefix(identifier, reviewBodyIdentifierPrefix) {
@@ -1321,6 +1328,19 @@ func (s *Session[T]) FindingCallbacks() callbacks.FindingCallbacks {
 	}
 
 	return cb
+}
+
+// validateThreadFinding rejects non-thread or unknown findings before any
+// thread action is recorded.
+func (s *Session[T]) validateThreadFinding(identifier string) error {
+	if strings.HasPrefix(identifier, reviewBodyIdentifierPrefix) {
+		return errors.New("cannot resolve review body findings, only review thread findings can be resolved")
+	}
+	if strings.HasPrefix(identifier, conversationIdentifierPrefix) {
+		return errors.New("cannot resolve conversation comment findings, only review thread findings can be resolved")
+	}
+	_, err := s.findingByID(callbacks.FindingKindReview, identifier)
+	return err
 }
 
 // repliesEnabled reports whether the manager gave the agent the reply tool
@@ -1351,6 +1371,21 @@ func (q *threadActions) addReply(threadID, body string) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.replies = append(q.replies, threadReply{threadID: threadID, body: body})
+}
+
+// addResolvedReply records both actions under one lock, so concurrent calls
+// cannot observe a resolution without its disposition. Identical retries keep
+// one reply and one resolution.
+func (q *threadActions) addResolvedReply(threadID, body string) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	reply := threadReply{threadID: threadID, body: body}
+	if !slices.Contains(q.replies, reply) {
+		q.replies = append(q.replies, reply)
+	}
+	if !slices.Contains(q.resolves, threadID) {
+		q.resolves = append(q.resolves, threadID)
+	}
 }
 
 // hasReply reports whether a reply is queued on the thread.

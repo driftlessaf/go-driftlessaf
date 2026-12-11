@@ -80,6 +80,16 @@ func WithFindingReplies[T any]() Option[T] {
 	}
 }
 
+// WithCombinedFindingResolution lets resolve_finding carry a disposition reply.
+// It requires WithFindingReplies. Enable it only when the consumer's prompt,
+// callback wrappers and eval fixtures support the combined operation; otherwise
+// reply and resolution keep their separate tool calls.
+func WithCombinedFindingResolution[T any]() Option[T] {
+	return func(cm *CM[T]) {
+		cm.combinedFindingResolution = true
+	}
+}
+
 // WithFullReviewBodyLogs lets finding log reads return the complete text of a
 // review body or thread comment that was truncated in its displayed finding.
 // Off by default so existing callers keep the finding preview as their logs.
@@ -427,6 +437,7 @@ type CM[T any] struct {
 	handlesFindings               bool
 	completeReviewBodies          bool
 	findingReplies                bool
+	combinedFindingResolution     bool
 	maxCommits                    int
 	excludeMergeCommitsFromBudget bool
 	dynamicCommitBudget           bool

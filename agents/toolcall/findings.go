@@ -101,8 +101,8 @@ func findingToolDefs[Resp any](cb callbacks.FindingCallbacks) map[string]Tool[Re
 	if cb.HasGetLogs() {
 		maps.Copy(defs, findingLogTools[Resp](cb.GetLogs))
 	}
-	if cb.HasResolve() {
-		defs["resolve_finding"] = resolveFindingTool[Resp](cb.Resolve, cb.HasReply())
+	if cb.HasResolve() || cb.ResolveWithReply != nil {
+		defs["resolve_finding"] = resolveFindingTool[Resp](cb)
 	}
 	if cb.HasReply() {
 		defs["reply_to_finding"] = replyFindingTool[Resp](cb.Reply)
@@ -162,30 +162,32 @@ func getFindingDetailsTool[Resp any](getDetails func(context.Context, callbacks.
 	}
 }
 
-// resolveFindingTool builds the resolve_finding tool. withReply reports whether
-// reply_to_finding is also offered; the description then tells the agent to
-// reply first, since the resolve callback refuses a thread with no reply queued.
-func resolveFindingTool[Resp any](resolve func(context.Context, string) error, withReply bool) Tool[Resp] {
+// resolveFindingTool offers a disposition body only when the callback can record
+// the reply and resolution together. Legacy identifier-only callers keep the
+// separate reply-before-resolve protocol.
+func resolveFindingTool[Resp any](cb callbacks.FindingCallbacks) Tool[Resp] {
+	resolve, resolveWithReply := cb.Resolve, cb.ResolveWithReply
 	description := "Resolve a finding after addressing the feedback. Only works for review thread findings, not CI checks or review bodies. The resolution is applied once your change has been pushed; a run that pushes no change leaves the thread open."
-	if withReply {
+	parameters := []Parameter{{
+		Name: "identifier", Type: "string", Required: true,
+		Description: "The identifier of the finding to resolve (from the request's findings list)",
+	}}
+	if resolveWithReply != nil {
+		description += " Include body with a short disposition to queue the reply before resolution in this single call; do not make a separate reply_to_finding call for the same fix."
+		parameters = append(parameters, Parameter{
+			Name: "body", Type: "string", Required: resolve == nil,
+			Description: "One or two sentences describing the fix. Queued together with resolution, then published after the fixing commit is pushed.",
+		})
+	} else if cb.HasReply() {
 		description += " Reply to the finding with reply_to_finding first: a thread is resolved only with that disposition on it."
 	}
 	return Tool[Resp]{
 		Def: Definition{
-			Name:        "resolve_finding",
-			Description: description,
-			Parameters: []Parameter{{
-				Name:        "identifier",
-				Type:        "string",
-				Description: "The identifier of the finding to resolve (from the request's findings list)",
-				Required:    true,
-			}},
+			Name: "resolve_finding", Description: description, Parameters: parameters,
 			Annotations: &ToolAnnotations{
 				Destructive: new(false),
-				// resolve_finding mutates PR review state, but the operation
-				// is scoped to the current PR and does not open arbitrary
-				// external connections; the callback uses a pre-authenticated
-				// client bound to this PR's context.
+				// The callback is bound to this PR's context and cannot open
+				// arbitrary external connections.
 				OpenWorld: new(false),
 			},
 		},
@@ -194,16 +196,32 @@ func resolveFindingTool[Resp any](resolve func(context.Context, string) error, w
 			if errResp != nil {
 				return errResp
 			}
-
+			var body string
+			_, withReply := call.Args["body"]
+			if withReply {
+				body, errResp = Param[string](call, trace, "body")
+				if errResp != nil {
+					return errResp
+				}
+			}
 			tc := trace.StartToolCall(call.ID, call.Name, map[string]any{"identifier": identifier})
-
-			if err := resolve(ctx, identifier); err != nil {
+			var err error
+			switch {
+			case withReply && resolveWithReply == nil:
+				err = fmt.Errorf("resolving with a reply is unavailable")
+			case withReply:
+				err = resolveWithReply(ctx, identifier, boundReplyBody(body))
+			case resolve == nil:
+				err = fmt.Errorf("body is required to resolve the finding with a disposition")
+			default:
+				err = resolve(ctx, identifier)
+			}
+			if err != nil {
 				return completeError(ctx, tc, "Failed to resolve finding", err, "identifier", identifier)
 			}
-
-			result := map[string]any{
-				"identifier": identifier,
-				"resolved":   true,
+			result := map[string]any{"identifier": identifier, "resolved": true}
+			if withReply {
+				result["replied"] = true
 			}
 			tc.Complete(result, nil)
 			return result
