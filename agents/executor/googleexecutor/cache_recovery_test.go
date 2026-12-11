@@ -18,10 +18,12 @@ import (
 	"time"
 
 	"chainguard.dev/driftlessaf/agents/agenttrace"
+	"chainguard.dev/driftlessaf/agents/checkpoint"
 	"chainguard.dev/driftlessaf/agents/executor/googleexecutor"
 	"chainguard.dev/driftlessaf/agents/promptbuilder"
 	"chainguard.dev/driftlessaf/agents/toolcall"
 	"chainguard.dev/driftlessaf/agents/toolcall/googletool"
+	"github.com/google/go-cmp/cmp"
 	"google.golang.org/genai"
 )
 
@@ -382,6 +384,84 @@ func TestCacheRecoveryGivesUp(t *testing.T) {
 			}
 			if !turns[len(turns)-1].Failed {
 				t.Error("last turn Failed: got = false, want = true")
+			}
+		})
+	}
+}
+
+// TestCacheCreationRecordedWhenRunEndsBeforeFirstRequest covers runs that
+// create the cache and then end without sending a request. Vertex bills the
+// creation, so the trace must still record it.
+func TestCacheCreationRecordedWhenRunEndsBeforeFirstRequest(t *testing.T) {
+	type outcome int
+	const (
+		returned outcome = iota
+		suspended
+		failed
+	)
+	outcomeOf := func(err error) outcome {
+		if _, ok := checkpoint.AsSuspension(err); ok {
+			return suspended
+		}
+		if err != nil {
+			return failed
+		}
+		return returned
+	}
+
+	type turnSummary struct {
+		CacheCreationTokens int64
+		Failed              bool
+	}
+
+	collidingTools := cacheTestTools()
+	collidingTools["ask"] = googletool.Metadata[errCapResponse]{Definition: &genai.FunctionDeclaration{Name: "ask"}}
+
+	for _, tt := range []struct {
+		name  string
+		opts  []googleexecutor.Option[errCapRequest, errCapResponse]
+		tools map[string]googletool.Metadata[errCapResponse]
+		want  outcome
+	}{{
+		name:  "seeded submission returns the result",
+		tools: cacheTestTools(),
+		want:  returned,
+	}, {
+		name:  "seeded submission suspends",
+		opts:  []googleexecutor.Option[errCapRequest, errCapResponse]{googleexecutor.WithSuspendOnSubmit[errCapRequest, errCapResponse]()},
+		tools: cacheTestTools(),
+		want:  suspended,
+	}, {
+		name:  "suspend tool collides with a caller tool",
+		opts:  []googleexecutor.Option[errCapRequest, errCapResponse]{googleexecutor.WithSuspendTool[errCapRequest, errCapResponse](askTool)},
+		tools: collidingTools,
+		want:  failed,
+	}} {
+		t.Run(tt.name, func(t *testing.T) {
+			f, srv := newFakeGemini(t)
+			exec := newCacheTestExecutor(t, srv, tt.opts...)
+			tracer := &recordingTracer{}
+			ctx := agenttrace.WithTracer[errCapResponse](t.Context(), tracer)
+
+			_, err := exec.Execute(ctx, errCapRequest{}, tt.tools,
+				&genai.FunctionCall{Name: "submit_result", Args: map[string]any{"answer": "seeded"}})
+			if got := outcomeOf(err); got != tt.want {
+				t.Fatalf("Execute: got %v, outcome = %d, want outcome = %d", err, got, tt.want)
+			}
+
+			if creates, _, gens := f.counts(); creates != 1 || gens != 0 {
+				t.Fatalf("creates, generates: got = %d, %d, want = 1, 0", creates, gens)
+			}
+			if len(tracer.traces) != 1 {
+				t.Fatalf("recorded traces: got = %d, want = 1", len(tracer.traces))
+			}
+
+			got := make([]turnSummary, 0, len(tracer.traces[0].Turns))
+			for _, turn := range tracer.traces[0].Turns {
+				got = append(got, turnSummary{CacheCreationTokens: turn.CacheCreationTokens, Failed: turn.Failed})
+			}
+			if diff := cmp.Diff([]turnSummary{{CacheCreationTokens: 5, Failed: tt.want == failed}}, got); diff != "" {
+				t.Errorf("turns (-want +got):\n%s", diff)
 			}
 		})
 	}

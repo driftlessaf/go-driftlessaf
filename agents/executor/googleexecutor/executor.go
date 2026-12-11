@@ -527,6 +527,25 @@ func (e *executor[Request, Response]) runConversation(
 	// pendingCacheCreationTokens holds cache-write tokens not yet attributed
 	// to a trace turn: the initial creation, and any mid-run re-creation.
 	pendingCacheCreationTokens := setup.cacheCreationTokens
+	// recordUnsentCacheCreation records a cache write that no request has
+	// sent on a turn of its own. A run can end before it sends a request, on
+	// a seeded submission or an error before the first turn, and Vertex has
+	// billed the cache the run created by then. A suspension must call it
+	// before trace.Suspend, which ends the trace.
+	recordUnsentCacheCreation := func(err error) {
+		if pendingCacheCreationTokens == 0 {
+			return
+		}
+
+		llmTurn := trace.BeginTurnWithAttribution(startTurn, e.model, e.servingAttribution(usedCache))
+		llmTurn.RecordCacheTokens(0, pendingCacheCreationTokens)
+		pendingCacheCreationTokens = 0
+		execshared.FailTurnUnlessSuspended(llmTurn, err)
+		llmTurn.End()
+	}
+	defer func() {
+		recordUnsentCacheCreation(err)
+	}()
 	// pendingCacheRecoveries holds the errors of expired-cache recoveries
 	// that succeeded, until the turn that sent the recovered request records
 	// them.
@@ -674,6 +693,7 @@ func (e *executor[Request, Response]) runConversation(
 				return resp, err
 			}
 			clog.InfoContext(ctx, "Suspending Google AI agent execution on its seeded submission", "id", call.ID)
+			recordUnsentCacheCreation(nil)
 			trace.Suspend(susp.Reason)
 			e.telemetry.RecordTurns(ctx, 0, false)
 			return finalResult, susp
@@ -847,6 +867,9 @@ func (e *executor[Request, Response]) runConversation(
 		response, latency, err := e.sendWithRetry(ctx, turnCfg, req.operation, req.errContext, func(ctx context.Context) (*genai.GenerateContentResponse, error) {
 			return send(ctx, req.parts...)
 		}, fallback)
+		if err == nil && response == nil {
+			err = fmt.Errorf("%s: model returned a nil response", req.errContext)
+		}
 		if err != nil {
 			// A failed request still wrote any cache created for it, and no
 			// later turn records that write.
@@ -855,9 +878,6 @@ func (e *executor[Request, Response]) runConversation(
 				pendingCacheCreationTokens = 0
 			}
 			return nil, err
-		}
-		if response == nil {
-			return nil, fmt.Errorf("%s: model returned a nil response", req.errContext)
 		}
 		for _, rerr := range pendingCacheRecoveries {
 			llmTurn.RecordError(rerr)
@@ -878,9 +898,7 @@ func (e *executor[Request, Response]) runConversation(
 		execshared.RecordCallLatency(ctx, trace, llmTurn, latency)
 
 		// Cache creation prepares the context for the request this turn sent,
-		// so its token count belongs to this turn. The cost view prices
-		// Gemini cache creation at zero while retaining the count for usage
-		// accounting.
+		// so its token count belongs to this turn.
 		// Cache reads are recorded even without cacheControl: Gemini reports
 		// implicit cache hits in CachedContentTokenCount and bills them at the
 		// cache-read rate.

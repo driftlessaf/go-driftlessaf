@@ -27,12 +27,14 @@
 --
 -- Tier matching is per-call (each turn classified independently against 200K,
 -- or 272K for GPT), which matches Anthropic, Vertex and Bedrock billing
--- semantics. All four cost
--- columns (input / output / cache_read / cache_creation) honor the Large
--- Context tier identically — same gating predicate, same per-turn
--- granularity. Sonnet 4.6 is uniform-priced on both providers so the tier
--- never engages today; the logic is in place for Sonnet 4.5 / Gemini 2.5
--- Pro / 3.x Pro / Grok 4.7 / GPT traffic.
+-- semantics. Each tier predicate measures the operation being billed. A
+-- Claude request bills its uncached input, cache reads and cache writes
+-- together, so Sonnet 4.5 and Haiku 5.5 tier on their sum. Gemini bills
+-- content generation and cache creation as separate operations: generation
+-- tiers on input_tokens, and cache creation on cache_creation_tokens, the
+-- size of the cache written. Sonnet 4.6 is uniform-priced on both providers
+-- so the tier never engages today; the logic is in place for Sonnet 4.5 /
+-- Gemini 2.5 Pro / 3.x Pro / Grok 4.7 / GPT traffic.
 --
 -- Gemini input_tokens include cached tokens: googleexecutor records
 -- PromptTokenCount, which per the genai usage metadata contract counts
@@ -125,39 +127,46 @@ WITH prices AS (
     -- exclude cached tokens, so the tier switch below sums all three.
     STRUCT('claude-haiku-5-5',    'Standard',      NULL, 1.0e-7, 5.0e-7,  1.0e-8, 1.25e-7),
     STRUCT('claude-haiku-5-5',    'Large Context', NULL, 5.0e-7, 2.5e-6,  5.0e-8, 6.25e-7),
-    -- Gemini (Vertex). Cache writes are not separately billed.
-    STRUCT('gemini-2.5-pro',                'Standard',      NULL, 1.25e-6, 1.0e-5, 1.25e-7, 0.0),
-    STRUCT('gemini-2.5-pro',                'Large Context', NULL, 2.5e-6,  1.5e-5, 2.5e-7,  0.0),
-    STRUCT('gemini-2.5-flash',              'Standard',      NULL, 3.0e-7,  2.5e-6, 3.0e-8,  0.0),
-    STRUCT('gemini-2.5-flash-lite',         'Standard',      NULL, 1.0e-7,  4.0e-7, 2.5e-8,  0.0),
-    STRUCT('gemini-2.0-flash',              'Standard',      NULL, 1.0e-7,  4.0e-7, 0.0,     0.0),
-    STRUCT('gemini-2.0-flash-lite',         'Standard',      NULL, 7.5e-8,  3.0e-7, 0.0,     0.0),
-    STRUCT('gemini-3-pro-preview',          'Standard',      NULL, 2.0e-6,  1.2e-5, 2.0e-7,  0.0),
-    STRUCT('gemini-3-pro-preview',          'Large Context', NULL, 4.0e-6,  1.8e-5, 4.0e-7,  0.0),
-    STRUCT('gemini-3.1-pro-preview',        'Standard',      NULL, 2.0e-6,  1.2e-5, 2.0e-7,  0.0),
-    STRUCT('gemini-3.1-pro-preview',        'Large Context', NULL, 4.0e-6,  1.8e-5, 4.0e-7,  0.0),
-    STRUCT('gemini-3-flash-preview',        'Standard',      NULL, 5.0e-7,  3.0e-6, 5.0e-8,  0.0),
-    STRUCT('gemini-3.1-flash-lite-preview', 'Standard',      NULL, 2.5e-7,  1.5e-6, 2.5e-8,  0.0),
-    STRUCT('gemini-3.1-flash-lite',         'Standard',      NULL, 2.5e-7,  1.5e-6, 2.5e-8,  0.0),
+    -- Gemini (Vertex). Creating an explicit cache bills the tokens written at
+    -- the standard input rate. Explicit cache storage is billed by the hour,
+    -- which token counts cannot measure, so the view leaves it out.
+    STRUCT('gemini-2.5-pro',                'Standard',      NULL, 1.25e-6, 1.0e-5, 1.25e-7,  1.25e-6),
+    STRUCT('gemini-2.5-pro',                'Large Context', NULL, 2.5e-6,  1.5e-5, 2.5e-7,   2.5e-6),
+    STRUCT('gemini-2.5-flash',              'Standard',      NULL, 3.0e-7,  2.5e-6, 3.0e-8,   3.0e-7),
+    STRUCT('gemini-2.5-flash-lite',         'Standard',      NULL, 1.0e-7,  4.0e-7, 1.0e-8,   1.0e-7),
+    STRUCT('gemini-2.0-flash',              'Standard',      NULL, 1.5e-7,  6.0e-7, 3.75e-8,  1.5e-7),
+    STRUCT('gemini-2.0-flash-lite',         'Standard',      NULL, 7.5e-8,  3.0e-7, 1.875e-8, 7.5e-8),
+    STRUCT('gemini-3-pro-preview',          'Standard',      NULL, 2.0e-6,  1.2e-5, 2.0e-7,   2.0e-6),
+    STRUCT('gemini-3-pro-preview',          'Large Context', NULL, 4.0e-6,  1.8e-5, 4.0e-7,   4.0e-6),
+    STRUCT('gemini-3.1-pro-preview',        'Standard',      NULL, 2.0e-6,  1.2e-5, 2.0e-7,   2.0e-6),
+    STRUCT('gemini-3.1-pro-preview',        'Large Context', NULL, 4.0e-6,  1.8e-5, 4.0e-7,   4.0e-6),
+    STRUCT('gemini-3-flash-preview',        'Standard',      NULL, 5.0e-7,  3.0e-6, 5.0e-8,   5.0e-7),
+    STRUCT('gemini-3.1-flash-lite-preview', 'Standard',      NULL, 2.5e-7,  1.5e-6, 2.5e-8,   2.5e-7),
+    STRUCT('gemini-3.1-flash-lite',         'Standard',      NULL, 2.5e-7,  1.5e-6, 2.5e-8,   2.5e-7),
     -- gemini-3.5-flash: uniform across context size (no Large Context tier);
     -- $1.50 in / $9.00 out / $0.15 cached-in per MTok (Standard, Global).
     -- https://cloud.google.com/gemini-enterprise-agent-platform/generative-ai/pricing
-    STRUCT('gemini-3.5-flash',              'Standard',      NULL, 1.5e-6,  9.0e-6, 1.5e-7,  0.0),
-    STRUCT('gemini-3.5-flash-lite',         'Standard',      NULL, 3.0e-7,  2.5e-6, 3.0e-8,  0.0),
+    STRUCT('gemini-3.5-flash',              'Standard',      NULL, 1.5e-6,  9.0e-6, 1.5e-7,   1.5e-6),
+    STRUCT('gemini-3.5-flash-lite',         'Standard',      NULL, 3.0e-7,  2.5e-6, 3.0e-8,   3.0e-7),
     -- gemini-3.6-flash / gemini-3.8-flash: Google advertises $0.75 / $3.75
     -- through 2026-12-31, but pays it as 50% credits back on net spend. Each
     -- request is billed at the $1.50 / $7.50 list rate below.
-    STRUCT('gemini-3.6-flash',              'Standard',      NULL, 1.5e-6,  7.5e-6, 1.5e-7,  0.0),
-    STRUCT('gemini-3.8-flash',              'Standard',      NULL, 1.5e-6,  7.5e-6, 1.5e-7,  0.0),
+    STRUCT('gemini-3.6-flash',              'Standard',      NULL, 1.5e-6,  7.5e-6, 1.5e-7,   1.5e-6),
+    STRUCT('gemini-3.8-flash',              'Standard',      NULL, 1.5e-6,  7.5e-6, 1.5e-7,   1.5e-6),
     -- Gemini 4: uniform across context size; cache read = 0.05x input. These
     -- are the global endpoint's rates; a regional endpoint bills 10% more, and
     -- the view does not record which one served a call. The cyber-permissive
     -- variants bill at their base model's rates. Retrieved 2026-11-23 from the
-    -- Cloud Billing catalog.
-    STRUCT('gemini-4-hydrogen',             'Standard',      NULL, 1.5e-6,  7.5e-6, 7.5e-8,  0.0),
-    STRUCT('gemini-4-neon',                 'Standard',      NULL, 3.0e-6,  1.5e-5, 1.5e-7,  0.0),
-    STRUCT('gemini-4-argon',                'Standard',      NULL, 4.0e-6,  2.0e-5, 2.0e-7,  0.0),
-    STRUCT('gemini-4-carbon',               'Standard',      NULL, 4.0e-6,  2.0e-5, 2.0e-7,  0.0),
+    -- Cloud Billing catalog. Hydrogen and Neon write to an explicit cache at
+    -- 1.25x input, the price list's rate from 2027-01-12, when Gemini 4 starts
+    -- accepting explicit cache writes. The price list shows N/A for Argon's
+    -- and Carbon's cache-write rate, so their rows price writes at zero.
+    -- Retrieved 2026-12-09 from
+    -- https://cloud.google.com/model-garden/pricing
+    STRUCT('gemini-4-hydrogen',             'Standard',      NULL, 1.5e-6,  7.5e-6, 7.5e-8,   1.875e-6),
+    STRUCT('gemini-4-neon',                 'Standard',      NULL, 3.0e-6,  1.5e-5, 1.5e-7,   3.75e-6),
+    STRUCT('gemini-4-argon',                'Standard',      NULL, 4.0e-6,  2.0e-5, 2.0e-7,   0.0),
+    STRUCT('gemini-4-carbon',               'Standard',      NULL, 4.0e-6,  2.0e-5, 2.0e-7,   0.0),
     -- grok-4.7 (xAI on Vertex AI): $2.00 in / $6.00 out / $0.50 cached-in per
     -- MTok up to 200K input tokens. Above 200K, every token in the call bills
     -- at $4.00 / $12.00 / $1.00. No cache-write charge. xAI direct rates match
@@ -303,9 +312,10 @@ priced AS (
 )
 SELECT
   m.* EXCEPT (p_std, p_large),
-  -- Per-call sums over turns[]. Each turn picks its own tier based on
-  -- that call's input_tokens against the 200K threshold (272K for GPT), or
-  -- its whole prompt against 100K for Haiku 5.5. Gemini and GPT input cost
+  -- Per-call sums over turns[]. Each turn picks its own tier from the size
+  -- of the billed operation (see header): input_tokens against 200K (272K
+  -- for GPT), the whole prompt against 200K for Sonnet 4.5 and 100K for
+  -- Haiku 5.5, and a Gemini cache write's own size. Gemini and GPT input cost
   -- excludes cache_read_tokens, and GPT input cost also excludes
   -- cache_creation_tokens (see header). Claude cache writes under a 1h TTL
   -- cost 1.6x the 5m rate; a NULL TTL (rows before the field existed, or no
@@ -317,8 +327,10 @@ SELECT
         - IF(STARTS_WITH(m.pricing_model, 'gemini-') OR STARTS_WITH(m.pricing_model, 'gpt-'), COALESCE(turn.cache_read_tokens, 0), 0)
         - IF(STARTS_WITH(m.pricing_model, 'gpt-'), COALESCE(turn.cache_creation_tokens, 0), 0), 0) *
         IF((turn.input_tokens > 200000 AND m.pricing_model IN (
-             'claude-sonnet-4-5','gemini-2.5-pro','gemini-3-pro-preview','gemini-3.1-pro-preview','grok-4.7'
+             'gemini-2.5-pro','gemini-3-pro-preview','gemini-3.1-pro-preview','grok-4.7'
            ))
+           OR (m.pricing_model = 'claude-sonnet-4-5' AND COALESCE(turn.input_tokens, 0)
+             + COALESCE(turn.cache_read_tokens, 0) + COALESCE(turn.cache_creation_tokens, 0) > 200000)
            OR (STARTS_WITH(m.pricing_model, 'gpt-') AND turn.input_tokens > 272000)
            OR (m.pricing_model = 'claude-haiku-5-5' AND COALESCE(turn.input_tokens, 0)
              + COALESCE(turn.cache_read_tokens, 0) + COALESCE(turn.cache_creation_tokens, 0) > 100000),
@@ -331,8 +343,10 @@ SELECT
     SELECT SUM(
       COALESCE(turn.output_tokens, 0) *
         IF((turn.input_tokens > 200000 AND m.pricing_model IN (
-             'claude-sonnet-4-5','gemini-2.5-pro','gemini-3-pro-preview','gemini-3.1-pro-preview','grok-4.7'
+             'gemini-2.5-pro','gemini-3-pro-preview','gemini-3.1-pro-preview','grok-4.7'
            ))
+           OR (m.pricing_model = 'claude-sonnet-4-5' AND COALESCE(turn.input_tokens, 0)
+             + COALESCE(turn.cache_read_tokens, 0) + COALESCE(turn.cache_creation_tokens, 0) > 200000)
            OR (STARTS_WITH(m.pricing_model, 'gpt-') AND turn.input_tokens > 272000)
            OR (m.pricing_model = 'claude-haiku-5-5' AND COALESCE(turn.input_tokens, 0)
              + COALESCE(turn.cache_read_tokens, 0) + COALESCE(turn.cache_creation_tokens, 0) > 100000),
@@ -345,8 +359,10 @@ SELECT
     SELECT SUM(
       COALESCE(turn.cache_read_tokens, 0) *
         IF((turn.input_tokens > 200000 AND m.pricing_model IN (
-             'claude-sonnet-4-5','gemini-2.5-pro','gemini-3-pro-preview','gemini-3.1-pro-preview','grok-4.7'
+             'gemini-2.5-pro','gemini-3-pro-preview','gemini-3.1-pro-preview','grok-4.7'
            ))
+           OR (m.pricing_model = 'claude-sonnet-4-5' AND COALESCE(turn.input_tokens, 0)
+             + COALESCE(turn.cache_read_tokens, 0) + COALESCE(turn.cache_creation_tokens, 0) > 200000)
            OR (STARTS_WITH(m.pricing_model, 'gpt-') AND turn.input_tokens > 272000)
            OR (m.pricing_model = 'claude-haiku-5-5' AND COALESCE(turn.input_tokens, 0)
              + COALESCE(turn.cache_read_tokens, 0) + COALESCE(turn.cache_creation_tokens, 0) > 100000),
@@ -359,9 +375,12 @@ SELECT
     SELECT SUM(
       COALESCE(turn.cache_creation_tokens, 0) *
         IF(STARTS_WITH(m.pricing_model, 'claude-') AND turn.cache_ttl_seconds >= 3600, 1.6, 1) *
-        IF((turn.input_tokens > 200000 AND m.pricing_model IN (
-             'claude-sonnet-4-5','gemini-2.5-pro','gemini-3-pro-preview','gemini-3.1-pro-preview','grok-4.7'
+        IF((turn.input_tokens > 200000 AND m.pricing_model = 'grok-4.7')
+           OR (turn.cache_creation_tokens > 200000 AND m.pricing_model IN (
+             'gemini-2.5-pro','gemini-3-pro-preview','gemini-3.1-pro-preview'
            ))
+           OR (m.pricing_model = 'claude-sonnet-4-5' AND COALESCE(turn.input_tokens, 0)
+             + COALESCE(turn.cache_read_tokens, 0) + COALESCE(turn.cache_creation_tokens, 0) > 200000)
            OR (STARTS_WITH(m.pricing_model, 'gpt-') AND turn.input_tokens > 272000)
            OR (m.pricing_model = 'claude-haiku-5-5' AND COALESCE(turn.input_tokens, 0)
              + COALESCE(turn.cache_read_tokens, 0) + COALESCE(turn.cache_creation_tokens, 0) > 100000),
@@ -376,8 +395,10 @@ SELECT
         - IF(STARTS_WITH(m.pricing_model, 'gemini-') OR STARTS_WITH(m.pricing_model, 'gpt-'), COALESCE(turn.cache_read_tokens, 0), 0)
         - IF(STARTS_WITH(m.pricing_model, 'gpt-'), COALESCE(turn.cache_creation_tokens, 0), 0), 0) *
         IF((turn.input_tokens > 200000 AND m.pricing_model IN (
-             'claude-sonnet-4-5','gemini-2.5-pro','gemini-3-pro-preview','gemini-3.1-pro-preview','grok-4.7'
+             'gemini-2.5-pro','gemini-3-pro-preview','gemini-3.1-pro-preview','grok-4.7'
            ))
+           OR (m.pricing_model = 'claude-sonnet-4-5' AND COALESCE(turn.input_tokens, 0)
+             + COALESCE(turn.cache_read_tokens, 0) + COALESCE(turn.cache_creation_tokens, 0) > 200000)
            OR (STARTS_WITH(m.pricing_model, 'gpt-') AND turn.input_tokens > 272000)
            OR (m.pricing_model = 'claude-haiku-5-5' AND COALESCE(turn.input_tokens, 0)
              + COALESCE(turn.cache_read_tokens, 0) + COALESCE(turn.cache_creation_tokens, 0) > 100000),
@@ -385,8 +406,10 @@ SELECT
            p_std.input_price)
       + COALESCE(turn.output_tokens, 0) *
         IF((turn.input_tokens > 200000 AND m.pricing_model IN (
-             'claude-sonnet-4-5','gemini-2.5-pro','gemini-3-pro-preview','gemini-3.1-pro-preview','grok-4.7'
+             'gemini-2.5-pro','gemini-3-pro-preview','gemini-3.1-pro-preview','grok-4.7'
            ))
+           OR (m.pricing_model = 'claude-sonnet-4-5' AND COALESCE(turn.input_tokens, 0)
+             + COALESCE(turn.cache_read_tokens, 0) + COALESCE(turn.cache_creation_tokens, 0) > 200000)
            OR (STARTS_WITH(m.pricing_model, 'gpt-') AND turn.input_tokens > 272000)
            OR (m.pricing_model = 'claude-haiku-5-5' AND COALESCE(turn.input_tokens, 0)
              + COALESCE(turn.cache_read_tokens, 0) + COALESCE(turn.cache_creation_tokens, 0) > 100000),
@@ -394,8 +417,10 @@ SELECT
            p_std.output_price)
       + COALESCE(turn.cache_read_tokens, 0) *
         IF((turn.input_tokens > 200000 AND m.pricing_model IN (
-             'claude-sonnet-4-5','gemini-2.5-pro','gemini-3-pro-preview','gemini-3.1-pro-preview','grok-4.7'
+             'gemini-2.5-pro','gemini-3-pro-preview','gemini-3.1-pro-preview','grok-4.7'
            ))
+           OR (m.pricing_model = 'claude-sonnet-4-5' AND COALESCE(turn.input_tokens, 0)
+             + COALESCE(turn.cache_read_tokens, 0) + COALESCE(turn.cache_creation_tokens, 0) > 200000)
            OR (STARTS_WITH(m.pricing_model, 'gpt-') AND turn.input_tokens > 272000)
            OR (m.pricing_model = 'claude-haiku-5-5' AND COALESCE(turn.input_tokens, 0)
              + COALESCE(turn.cache_read_tokens, 0) + COALESCE(turn.cache_creation_tokens, 0) > 100000),
@@ -403,9 +428,12 @@ SELECT
            p_std.cache_read_price)
       + COALESCE(turn.cache_creation_tokens, 0) *
         IF(STARTS_WITH(m.pricing_model, 'claude-') AND turn.cache_ttl_seconds >= 3600, 1.6, 1) *
-        IF((turn.input_tokens > 200000 AND m.pricing_model IN (
-             'claude-sonnet-4-5','gemini-2.5-pro','gemini-3-pro-preview','gemini-3.1-pro-preview','grok-4.7'
+        IF((turn.input_tokens > 200000 AND m.pricing_model = 'grok-4.7')
+           OR (turn.cache_creation_tokens > 200000 AND m.pricing_model IN (
+             'gemini-2.5-pro','gemini-3-pro-preview','gemini-3.1-pro-preview'
            ))
+           OR (m.pricing_model = 'claude-sonnet-4-5' AND COALESCE(turn.input_tokens, 0)
+             + COALESCE(turn.cache_read_tokens, 0) + COALESCE(turn.cache_creation_tokens, 0) > 200000)
            OR (STARTS_WITH(m.pricing_model, 'gpt-') AND turn.input_tokens > 272000)
            OR (m.pricing_model = 'claude-haiku-5-5' AND COALESCE(turn.input_tokens, 0)
              + COALESCE(turn.cache_read_tokens, 0) + COALESCE(turn.cache_creation_tokens, 0) > 100000),
