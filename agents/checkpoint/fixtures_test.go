@@ -134,7 +134,7 @@ func TestEnvelopeCarriesGenaiHistory(t *testing.T) {
 
 func TestEnvelopeCarriesOpenAIPayload(t *testing.T) {
 	params := openai.ChatCompletionNewParams{
-		Model: openai.ChatModelGPT4o,
+		Model: "gpt-4o",
 		Messages: []openai.ChatCompletionMessageParamUnion{
 			openai.UserMessage("Should I force-push?"),
 			openai.ToolMessage(`{"answer":"pending"}`, "call_01"),
