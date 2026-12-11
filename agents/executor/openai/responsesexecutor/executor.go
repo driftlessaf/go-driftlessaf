@@ -326,6 +326,9 @@ func (e *executor[Request, Response]) runConversation(
 	seen map[string]struct{},
 	startTurn, budget int,
 ) (response Response, err error) {
+	if params.Instructions.Valid() {
+		execshared.RecordSystemInstructions(ctx, trace, params.Instructions.Value, e.systemVariant, "")
+	}
 	// isSubmit and isSuspend route the terminal submit tool and the suspend
 	// tool. Both are held out: they run only after every sibling handler has
 	// finished, so a submission's validators see the finished state and a

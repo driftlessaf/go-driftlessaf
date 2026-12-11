@@ -338,6 +338,14 @@ func TestSystemInstructionsNewErrors(t *testing.T) {
 		opt:     claudeexecutor.WithSystemInstructions[errCapRequest, errCapResponse](nilResolver{}),
 		wantErr: `resolving system instructions for model "` + configuredModel + `": the resolver returned no prompt`,
 	}, {
+		name:    "a nil *ByModel",
+		opt:     claudeexecutor.WithSystemInstructions[errCapRequest, errCapResponse]((*promptbuilder.ByModel)(nil)),
+		wantErr: `resolving system instructions for model "` + configuredModel + `"`,
+	}, {
+		name:    "a ByModel not built with NewByModel",
+		opt:     claudeexecutor.WithSystemInstructions[errCapRequest, errCapResponse](&promptbuilder.ByModel{}),
+		wantErr: `resolving system instructions for model "` + configuredModel + `"`,
+	}, {
 		name:    "a failed resolution for the refusal fallback",
 		opt:     claudeexecutor.WithSystemInstructions[errCapRequest, errCapResponse](failingResolver{model: fallbackModel}),
 		wantErr: `resolving system instructions for refusal fallback "` + fallbackModel + `": synthetic resolve failure`,

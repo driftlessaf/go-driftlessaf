@@ -510,6 +510,20 @@ func (e *executor[Request, Response]) prepareRun(ctx context.Context, tools map[
 	return setup, nil
 }
 
+// recordSystemInstructions records on trace the variant and the digest of the
+// system instruction setup sends, inline or in its context cache. A run
+// without system instructions records nothing.
+func (e *executor[Request, Response]) recordSystemInstructions(ctx context.Context, trace *agenttrace.Trace[Response], setup runSetup) {
+	system := setup.config.SystemInstruction
+	if setup.usedCache {
+		system = setup.systemInstruction
+	}
+	if system == nil || len(system.Parts) == 0 {
+		return
+	}
+	execshared.RecordSystemInstructions(ctx, trace, system.Parts[0].Text, e.systemVariant, "")
+}
+
 // runConversation drives the bounded turn loop shared by Execute and Resume.
 // history is the conversation so far: its last content is the user input the
 // first turn sends. Turns are numbered from startTurn, and the run gets
@@ -523,6 +537,7 @@ func (e *executor[Request, Response]) runConversation(
 	seedToolCalls []*genai.FunctionCall,
 	startTurn, budget int,
 ) (resp Response, err error) {
+	e.recordSystemInstructions(ctx, trace, setup)
 	config, toolDeclarations, usedCache := setup.config, setup.toolDeclarations, setup.usedCache
 	// pendingCacheCreationTokens holds cache-write tokens not yet attributed
 	// to a trace turn: the initial creation, and any mid-run re-creation.

@@ -47,28 +47,30 @@ const dmiProductNamePath = "/sys/class/dmi/id/product_name"
 const callLatencyEnv = "DRIFTLESSAF_TRACE_CALL_LATENCY"
 
 // callLatency is the process's switch for RecordCallLatency.
-var callLatency = &latencySwitch{getenv: os.Getenv}
+var callLatency = &envSwitch{name: callLatencyEnv, offMessage: "Call latency recording is off", getenv: os.Getenv}
 
-// latencySwitch reports whether the process records call latency. It reads
-// callLatencyEnv the first time it is asked and keeps the answer for the life
-// of the process. Unset or empty leaves recording on, and a value
-// strconv.ParseBool reads as false turns it off. Any other value also turns it
-// off: losing the latency fields costs less than a rejected load batch. Safe
-// for concurrent use.
-type latencySwitch struct {
-	getenv func(string) string
+// envSwitch reports whether the process records an optional group of trace
+// fields, and logs offMessage once when it doesn't. It reads the variable name
+// the first time it is asked and keeps the answer for the life of the
+// process. Unset or empty leaves recording on, and a value strconv.ParseBool
+// reads as false turns it off. Any other value also turns it off: losing the
+// fields costs less than a rejected load batch. Safe for concurrent use.
+type envSwitch struct {
+	name       string
+	offMessage string
+	getenv     func(string) string
 
 	once sync.Once
 	on   bool
 }
 
-func (s *latencySwitch) enabled(ctx context.Context) bool {
+func (s *envSwitch) enabled(ctx context.Context) bool {
 	s.once.Do(func() {
-		value := strings.TrimSpace(s.getenv(callLatencyEnv))
+		value := strings.TrimSpace(s.getenv(s.name))
 		on, err := strconv.ParseBool(value)
 		s.on = value == "" || (err == nil && on)
 		if !s.on {
-			clog.InfoContext(ctx, "Call latency recording is off", "variable", callLatencyEnv)
+			clog.InfoContext(ctx, s.offMessage, "variable", s.name)
 		}
 	})
 	return s.on
@@ -149,7 +151,7 @@ func RecordCallLatency[T any](ctx context.Context, trace *agenttrace.Trace[T], t
 	recordIfEnabled(ctx, callLatency, clientRegion, trace, turn, latency)
 }
 
-func recordIfEnabled[T any](ctx context.Context, sw *latencySwitch, regions *regionCache, trace *agenttrace.Trace[T], turn *agenttrace.LLMTurn[T], latency agenttrace.TurnLatency) {
+func recordIfEnabled[T any](ctx context.Context, sw *envSwitch, regions *regionCache, trace *agenttrace.Trace[T], turn *agenttrace.LLMTurn[T], latency agenttrace.TurnLatency) {
 	if !sw.enabled(ctx) {
 		return
 	}

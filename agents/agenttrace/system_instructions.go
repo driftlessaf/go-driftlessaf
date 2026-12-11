@@ -24,8 +24,8 @@ const maxVariantLength = 512
 const digestPrefix = "sha256:"
 
 // SystemInstructions identifies the system instructions one conversation
-// used. It holds program text and a digest, never request content, so it is
-// stored and exported in plaintext, never sealed.
+// used. It holds slot names, selectors and a digest, never prompt text, so it
+// is stored and exported in plaintext, never sealed.
 type SystemInstructions struct {
 	// Variant records which overlay, or the default, filled each slot of the
 	// base, as "slot=selector" pairs sorted by slot and joined by ";". Empty

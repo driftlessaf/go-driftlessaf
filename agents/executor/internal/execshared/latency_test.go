@@ -265,7 +265,7 @@ func TestLatencySwitch(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var keys []string
-			sw := &latencySwitch{getenv: func(key string) string {
+			sw := &envSwitch{name: callLatencyEnv, getenv: func(key string) string {
 				keys = append(keys, key)
 				return tc.value
 			}}
@@ -305,7 +305,7 @@ func TestRecordCallLatencyOptOut(t *testing.T) {
 				lookup: fake.lookup,
 				now:    func() time.Time { return start },
 			}
-			sw := &latencySwitch{getenv: func(string) string { return tc.value }}
+			sw := &envSwitch{name: callLatencyEnv, getenv: func(string) string { return tc.value }}
 			tracer := &recordingTracer{}
 			ctx := agenttrace.WithTracer[string](t.Context(), tracer)
 			trace, done := agenttrace.StartTrace[string](ctx, "synthetic fixture")

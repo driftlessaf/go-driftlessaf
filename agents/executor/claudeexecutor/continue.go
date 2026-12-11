@@ -74,8 +74,9 @@ func (e *executor[Request, Response]) Continue(
 		return zero, err
 	}
 
-	clog.InfoContext(ctx, "Continuing turn-exhausted Claude agent execution",
-		"turn", env.Turn, "turns", budget, "max_turns", e.maxTurns, "linked_trace", env.TraceID)
+	clog.InfoContext(ctx, "Continuing turn-exhausted Claude agent execution", append([]any{
+		"turn", env.Turn, "turns", budget, "max_turns", e.maxTurns, "linked_trace", env.TraceID,
+	}, e.variantLogArgs()...)...)
 	return e.runRestored(ctx, env, params, tools, state, budget, continueTracePrompt(env))
 }
 

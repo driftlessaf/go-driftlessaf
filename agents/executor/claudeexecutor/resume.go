@@ -140,9 +140,10 @@ func (e *executor[Request, Response]) resume(
 		return zero, err
 	}
 
-	clog.InfoContext(ctx, "Resuming suspended Claude agent execution",
+	clog.InfoContext(ctx, "Resuming suspended Claude agent execution", append([]any{
 		"key", env.ReconcilerKey, "run", env.RunID, "turn", env.Turn,
-		"remaining_turns", env.RemainingTurns, "linked_trace", env.TraceID)
+		"remaining_turns", env.RemainingTurns, "linked_trace", env.TraceID,
+	}, e.variantLogArgs()...)...)
 
 	// Cap the envelope's remaining budget at the live executor's configured
 	// maxTurns. The turn budget is loop config, not part of the request digest,

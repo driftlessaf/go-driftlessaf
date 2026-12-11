@@ -684,12 +684,19 @@ func TestMaxTurnsWrapsSentinel(t *testing.T) {
 	}
 }
 
-type recordingTracer struct{ trace *agenttrace.Trace[answer] }
+// recordingTracer keeps the last trace it records, and counts them.
+type recordingTracer struct {
+	trace *agenttrace.Trace[answer]
+	count int
+}
 
 func (r *recordingTracer) NewTrace(ctx context.Context, prompt string, opts ...agenttrace.StartTraceOption) *agenttrace.Trace[answer] {
 	return agenttrace.NewDefaultTracer[answer](ctx).NewTrace(ctx, prompt, opts...)
 }
-func (r *recordingTracer) RecordTrace(trace *agenttrace.Trace[answer]) { r.trace = trace }
+func (r *recordingTracer) RecordTrace(trace *agenttrace.Trace[answer]) {
+	r.trace = trace
+	r.count++
+}
 
 func TestTraceUsageAttributionAndOpaqueRedaction(t *testing.T) {
 	t.Parallel()

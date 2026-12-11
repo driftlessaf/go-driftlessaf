@@ -130,7 +130,8 @@ func (e *executor[Request, Response]) resume(
 
 	clog.InfoContext(ctx, "Resuming suspended Responses agent execution",
 		"key", env.ReconcilerKey, "run", env.RunID, "turn", env.Turn,
-		"remaining_turns", env.RemainingTurns, "linked_trace", env.TraceID)
+		"remaining_turns", env.RemainingTurns, "linked_trace", env.TraceID,
+		"variant", e.systemVariant)
 	trace, done := agenttrace.StartTrace[Response](ctx, fmt.Sprintf("resume suspended agent (key=%q, run=%q, reason=%q)", env.ReconcilerKey, env.RunID, env.Reason))
 	defer func() { done(response, err) }()
 	if env.TraceID != "" {

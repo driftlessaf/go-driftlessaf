@@ -326,6 +326,14 @@ func TestSystemInstructionsNewErrors(t *testing.T) {
 		name:    "a resolver that returns no prompt",
 		opt:     googleexecutor.WithSystemInstructions[errCapRequest, errCapResponse](nilResolver{}),
 		wantErr: `resolving system instructions for model "` + gemini4Model + `": the resolver returned no prompt`,
+	}, {
+		name:    "a nil *ByModel",
+		opt:     googleexecutor.WithSystemInstructions[errCapRequest, errCapResponse]((*promptbuilder.ByModel)(nil)),
+		wantErr: `resolving system instructions for model "` + gemini4Model + `"`,
+	}, {
+		name:    "a ByModel not built with NewByModel",
+		opt:     googleexecutor.WithSystemInstructions[errCapRequest, errCapResponse](&promptbuilder.ByModel{}),
+		wantErr: `resolving system instructions for model "` + gemini4Model + `"`,
 	}} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := googleexecutor.New[errCapRequest, errCapResponse](nil, promptbuilder.MustNewPrompt("go"),

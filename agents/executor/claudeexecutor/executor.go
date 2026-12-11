@@ -588,15 +588,10 @@ func (e *executor[Request, Response]) Execute(
 		done(response, err)
 	}()
 
-	startArgs := []any{
+	clog.InfoContext(ctx, "Starting Claude agent execution", append([]any{
 		"prompt_length", len(prompt),
 		"prompt_suffix_length", len(promptSuffix),
-		"variant", e.systemVariant,
-	}
-	if e.fallbackVariantDiffers {
-		startArgs = append(startArgs, "fallback_variant", e.fallbackVariant)
-	}
-	clog.InfoContext(ctx, "Starting Claude agent execution", startArgs...)
+	}, e.variantLogArgs()...)...)
 	if e.fallbackVariantDiffers {
 		clog.WarnContext(ctx, "refusal fallback would resolve a different system instructions variant; a fallback turn sends the configured model's variant",
 			"variant", e.systemVariant,
@@ -702,6 +697,8 @@ func (e *executor[Request, Response]) runConversation(
 	seedToolCalls []anthropic.ToolUseBlock,
 	state loopState,
 ) (response Response, err error) {
+	e.recordSystemInstructions(ctx, trace, params.System)
+
 	// finalResult stores the result if a tool sets it
 	var finalResult Response
 	finalResultPtr := &finalResult
@@ -1840,6 +1837,30 @@ func (e *executor[Request, Response]) buildStaticParams(tools map[string]claudet
 	}
 
 	return params, breakpoints, dropTemperatureWarn, nil
+}
+
+// variantLogArgs returns the log fields that name the conversation's system
+// instructions variant, and the refusal fallback's when it differs.
+func (e *executor[Request, Response]) variantLogArgs() []any {
+	if e.fallbackVariantDiffers {
+		return []any{"variant", e.systemVariant, "fallback_variant", e.fallbackVariant}
+	}
+	return []any{"variant", e.systemVariant}
+}
+
+// recordSystemInstructions records on trace the variant and the digest of
+// system, the system block buildStaticParams put on the request, and the
+// refusal fallback's variant when it differs. A request without system
+// instructions records nothing.
+func (e *executor[Request, Response]) recordSystemInstructions(ctx context.Context, trace *agenttrace.Trace[Response], system []anthropic.TextBlockParam) {
+	if len(system) == 0 {
+		return
+	}
+	var fallback promptbuilder.Variant
+	if e.fallbackVariantDiffers {
+		fallback = e.fallbackVariant
+	}
+	execshared.RecordSystemInstructions(ctx, trace, system[0].Text, e.systemVariant, fallback)
 }
 
 // assembleParams builds the base request parameters shared by every turn: it

@@ -250,6 +250,7 @@ func (e *executor[Request, Response]) Execute(
 		messages = append([]openai.ChatCompletionMessageParamUnion{
 			openai.SystemMessage(systemPrompt),
 		}, messages...)
+		execshared.RecordSystemInstructions(ctx, trace, systemPrompt, e.systemVariant, "")
 	}
 
 	reqParams := e.requestParams(messages, toolDefs)
