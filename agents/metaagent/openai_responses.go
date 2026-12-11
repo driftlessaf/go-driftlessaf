@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"chainguard.dev/driftlessaf/agents/agenttrace"
 	"chainguard.dev/driftlessaf/agents/modelrouter"
@@ -26,13 +27,13 @@ import (
 // Every binding from one adapter shares one token exchange and its cached
 // bearer, so agents built per run do not each exchange a new token.
 func NewOpenAIDirectResponsesAdapter(cfg openaiauth.Config) (OpenAIResponsesAdapter, error) {
-	return newOpenAIDirectResponsesAdapter(cfg, http.DefaultTransport)
+	return newOpenAIDirectResponsesAdapter(cfg, http.DefaultTransport, openAIServing{})
 }
 
 // newOpenAIDirectResponsesAdapter takes the transport that carries both the
 // token exchange and API requests, so tests can route OpenAI's fixed hosts to
-// a local server.
-func newOpenAIDirectResponsesAdapter(cfg openaiauth.Config, transport http.RoundTripper) (OpenAIResponsesAdapter, error) {
+// a local server. serving selects the service tier its bindings request.
+func newOpenAIDirectResponsesAdapter(cfg openaiauth.Config, transport http.RoundTripper, serving openAIServing) (OpenAIResponsesAdapter, error) {
 	identity, err := cfg.WorkloadIdentity()
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidAdapter, err)
@@ -52,7 +53,7 @@ func newOpenAIDirectResponsesAdapter(cfg openaiauth.Config, transport http.Round
 			return OpenAIResponsesBinding{}, err
 		}
 		// Service-only construction skips NewClient's ambient OPENAI_* defaults.
-		return NewOpenAIResponsesBinding(plan, responses.NewResponseService(
+		binding, err := NewOpenAIResponsesBinding(plan, responses.NewResponseService(
 			option.WithBaseURL(cfg.APIBaseURL()),
 			option.WithHTTPClient(&http.Client{
 				Transport: transport,
@@ -62,6 +63,18 @@ func newOpenAIDirectResponsesAdapter(cfg openaiauth.Config, transport http.Round
 			workloadIdentity,
 			option.WithMaxRetries(0),
 			option.WithJSONSet("store", false),
+			option.WithMiddleware(bodylessOperation),
 		), nil)
+		binding.serving = serving
+		return binding, err
 	}, nil
+}
+
+// bodylessOperation drops the body the service-wide store option adds to a
+// poll or a cancel, which take none. Every other operation keeps its body.
+func bodylessOperation(req *http.Request, next option.MiddlewareNext) (*http.Response, error) {
+	if req.Method == http.MethodGet || strings.HasSuffix(req.URL.Path, "/cancel") {
+		req.Body, req.GetBody, req.ContentLength = http.NoBody, nil, 0
+	}
+	return next(req)
 }

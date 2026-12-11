@@ -63,8 +63,9 @@ type Config[Response any] struct {
 	ResultValidators []callbacks.ResultValidator[Response]
 	ResourceLabels   map[string]string
 
-	// RequestTimeout bounds each streaming HTTP attempt. Zero inherits the
-	// execution deadline. This is a total timeout, not an idle timeout.
+	// RequestTimeout bounds each HTTP call: one stream, or one background
+	// create or poll. Zero inherits the execution deadline. This is a total
+	// timeout, not an idle timeout.
 	RequestTimeout time.Duration
 
 	// LogProviderErrors logs the provider's own code, type, param and message
@@ -94,6 +95,30 @@ type Config[Response any] struct {
 	// is reviewed, and a suspend call in the same turn is answered as not
 	// asked. It is part of the resume config digest.
 	SuspendOnSubmit bool
+
+	// ServiceTier is sent as service_tier on every request when set. It is
+	// not validated: use responses.ResponseNewParamsServiceTierFlex or
+	// ResponseNewParamsServiceTierDefault.
+	ServiceTier responses.ResponseNewParamsServiceTier
+
+	// FlexStandardFallback resends a request once at the standard tier when
+	// Flex answers it with 429 Resource Unavailable, which is not billed.
+	// Other errors never fall back. It requires ServiceTier to be flex.
+	FlexStandardFallback bool
+
+	// BackgroundWindow, when set to "2h" or "8h", sends each request in
+	// background mode with that completion window and polls it until it
+	// finishes or the execution deadline ends; a request still pending then
+	// is cancelled, on a best-effort basis. The discount needs the default
+	// service tier, which an empty ServiceTier selects. A run makes one such
+	// request per turn, so set ExecutionTimeout above the window times the
+	// turns. It cannot combine with another tier, SuspendTool, or
+	// SuspendOnSubmit.
+	BackgroundWindow string
+
+	// BackgroundPollInterval is the wait between polls of a background
+	// request. Zero selects 15 seconds.
+	BackgroundPollInterval time.Duration
 }
 
 // Interface executes a native Responses conversation with provider-neutral tools.
@@ -142,6 +167,24 @@ func New[Request promptbuilder.Bindable, Response any](client responses.Response
 		if err := cfg.Effort.Validate(); err != nil {
 			return nil, err
 		}
+	}
+	if cfg.BackgroundPollInterval < 0 {
+		return nil, errors.New("responses background poll interval cannot be negative")
+	}
+	if cfg.BackgroundWindow != "" && cfg.BackgroundWindow != "2h" && cfg.BackgroundWindow != "8h" {
+		return nil, fmt.Errorf("responses background window %q is not 2h or 8h", cfg.BackgroundWindow)
+	}
+	if cfg.FlexStandardFallback && cfg.ServiceTier != responses.ResponseNewParamsServiceTierFlex {
+		return nil, errors.New("responses flex standard fallback requires the flex service tier")
+	}
+	if cfg.BackgroundWindow != "" {
+		if cfg.ServiceTier != "" && cfg.ServiceTier != responses.ResponseNewParamsServiceTierDefault {
+			return nil, errors.New("responses background window requires the default service tier")
+		}
+		cfg.ServiceTier = responses.ResponseNewParamsServiceTierDefault
+	}
+	if cfg.BackgroundWindow != "" && (cfg.SuspendTool != nil || cfg.SuspendOnSubmit) {
+		return nil, errors.New("responses background window cannot suspend")
 	}
 	for _, v := range cfg.ResultValidators {
 		if v == nil {
@@ -254,6 +297,11 @@ func (e *executor[Request, Response]) staticParams(tools map[string]toolcall.Too
 		}
 		params.Instructions = param.NewOpt(instructions)
 	}
+	params.ServiceTier = e.config.ServiceTier
+	if e.config.BackgroundWindow != "" {
+		params.Background = param.NewOpt(true)
+		params.SetExtraFields(map[string]any{"background_options": map[string]any{"completion_window": e.config.BackgroundWindow}})
+	}
 	if e.config.Effort != "" {
 		params.Reasoning = shared.ReasoningParam{Effort: shared.ReasoningEffort(e.config.Effort)}
 	}
@@ -303,7 +351,11 @@ func (e *executor[Request, Response]) runConversation(
 		if err := ctx.Err(); err != nil {
 			return response, err
 		}
-		turn := trace.BeginTurnWithAttribution(index, e.config.Model, e.config.Attribution)
+		// OpenAI may serve a tier other than the one requested, so the turn
+		// records the tier the response reports.
+		attribution := e.config.Attribution
+		attribution.Serving.ServiceTier = ""
+		turn := trace.BeginTurnWithAttribution(index, e.config.Model, attribution)
 		turns++
 		accepted, usable, turnErr := func() (bool, bool, error) {
 			defer turn.End()
@@ -320,12 +372,24 @@ func (e *executor[Request, Response]) runConversation(
 			// Each attempt gets a fresh timer, so the latency recorded below is
 			// the answering attempt's.
 			var timer *calltiming.Timer
-			out, err := retry.RetryWithBackoff(ctx, rc, "responses request", retryable, func() (*responses.Response, error) {
-				timer = new(calltiming.Timer)
-				out, err := e.stream(ctx, params, timer)
-				e.recorder.RecordAPIRequest(ctx, err)
-				return out, err
-			})
+			send := func(params responses.ResponseNewParams, rc retry.RetryConfig) (*responses.Response, error) {
+				return retry.RetryWithBackoff(ctx, rc, "responses request", retryable, func() (*responses.Response, error) {
+					timer = new(calltiming.Timer)
+					out, err := e.request(ctx, params, timer)
+					e.recorder.RecordAPIRequest(ctx, err)
+					return out, err
+				})
+			}
+			out, err := send(params, rc)
+			if err != nil && e.config.FlexStandardFallback && ctx.Err() == nil && isFlexUnavailable(err) {
+				clog.WarnContext(ctx, "Flex had no capacity, sending the request once at the standard tier", "error", err)
+				turn.RecordError(fmt.Errorf("flex had no capacity, retrying at the standard tier: %w", err))
+				fallback := params
+				fallback.ServiceTier = responses.ResponseNewParamsServiceTierDefault
+				// The standard tier bills more, so it gets one attempt.
+				rc.MaxRetries = 0
+				out, err = send(fallback, rc)
+			}
 			if err != nil {
 				turn.Fail(err)
 				return false, false, err
@@ -334,6 +398,14 @@ func (e *executor[Request, Response]) runConversation(
 			turn.RecordTokens(out.Usage.InputTokens, out.Usage.OutputTokens)
 			turn.RecordCacheTokens(out.Usage.InputTokensDetails.CachedTokens, out.Usage.InputTokensDetails.CacheWriteTokens)
 			turn.RecordReasoningTokens(out.Usage.OutputTokensDetails.ReasoningTokens)
+			serving := attribution.Serving
+			serving.ServiceTier = string(out.ServiceTier)
+			if e.config.BackgroundWindow != "" {
+				serving.InferenceMode = "background_" + e.config.BackgroundWindow
+			}
+			if err := turn.RecordServingContext(serving); err != nil {
+				clog.WarnContext(ctx, "Failed to record serving context", "error", err)
+			}
 			reported := effort.Level(out.Reasoning.Effort)
 			switch reported {
 			case "", "none", "minimal", effort.Low, effort.Medium, effort.High, effort.XHigh, effort.Max:

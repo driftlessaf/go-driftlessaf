@@ -9,6 +9,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -77,6 +78,10 @@ func safeHTTPFailure(api *openai.Error) *httpFailure {
 		}
 		failure.requestID = safeHeaderRequestID(api.Response.Header)
 	}
+	if isResourceUnavailable(api) {
+		failure.code = codeResourceUnavailable
+		return failure
+	}
 	candidates := []string{api.Code, aws.Type}
 	if api.Response != nil {
 		candidates = append(candidates, api.Response.Header.Get("X-Amzn-Errortype"))
@@ -134,6 +139,32 @@ func (e *streamFailure) Error() string {
 // window as agentexecutor.ErrInputTooLarge: resending it fails the same way.
 func (e *streamFailure) Is(target error) bool {
 	return target == agentexecutor.ErrInputTooLarge && e.code == codeContextLengthExceeded
+}
+
+// codeResourceUnavailable marks the 429 Resource Unavailable that Flex
+// processing returns when it has no capacity. It is distinct from a rate
+// limit, and the request is not billed.
+const codeResourceUnavailable = "resource_unavailable"
+
+// isResourceUnavailable reports whether api is that Flex capacity rejection.
+// The documentation names the error but not its code, so it matches the code
+// or type, or the message text, with spaces or underscores.
+func isResourceUnavailable(api *openai.Error) bool {
+	if api.StatusCode != http.StatusTooManyRequests {
+		return false
+	}
+	for _, field := range []string{api.Code, api.Type, api.Message} {
+		if strings.Contains(strings.ToLower(strings.ReplaceAll(field, "_", " ")), "resource unavailable") {
+			return true
+		}
+	}
+	return false
+}
+
+// isFlexUnavailable reports whether err is the Flex capacity rejection.
+func isFlexUnavailable(err error) bool {
+	failure, ok := errors.AsType[*httpFailure](err)
+	return ok && failure.status == http.StatusTooManyRequests && failure.code == codeResourceUnavailable
 }
 
 // codeContextLengthExceeded is OpenAI's code for an input over the model's

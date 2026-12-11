@@ -68,7 +68,9 @@ var serviceTierSupport = map[ServiceTier][]tierSupport{
 		{provider: modelrouter.ProviderVertexAI, protocol: modelrouter.ProtocolGoogleGenAI, serves: vertexFlexServes},
 		{provider: modelrouter.ProviderAWSBedrock, protocol: modelrouter.ProtocolOpenAIChatCompletions, serves: bedrockFlexServes},
 		{provider: modelrouter.ProviderAWSBedrock, protocol: modelrouter.ProtocolOpenAIResponses, serves: bedrockFlexServes},
+		{provider: modelrouter.ProviderOpenAI, protocol: modelrouter.ProtocolOpenAIResponses, serves: openAIFlexServes},
 	},
+	ServiceTierDeferred: {{provider: modelrouter.ProviderOpenAI, protocol: modelrouter.ProtocolOpenAIResponses, serves: openAIBackgroundWindowServes}},
 }
 
 // checkServiceTier returns an error wrapping ErrUnsupportedServiceTier when

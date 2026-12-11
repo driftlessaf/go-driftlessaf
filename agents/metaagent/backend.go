@@ -9,6 +9,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"net/http"
 
 	"chainguard.dev/driftlessaf/agents/anthropicauth"
 	"chainguard.dev/driftlessaf/agents/awsauth"
@@ -27,6 +28,9 @@ type backendOptions struct {
 	vertexFlex                 bool
 	vertexFlexStandardFallback bool
 	err                        error
+
+	openAIFlexStandardFallback bool
+	openAICompletionWindow     OpenAICompletionWindow
 }
 
 // WithServiceTier makes a backend serve every target it resolves on tier.
@@ -43,8 +47,11 @@ type backendOptions struct {
 // lists as supporting it, such as amazon.ergo-1.0, and the request carries
 // service_tier. Bedrock Flex matches those model IDs only, so a target that
 // names an application inference profile ARN instead fails as unsupported.
-// No other tier serves a route. Register a backend for each tier under its
-// own name, and select it with TargetConfig.Backend.
+// An OpenAI backend serves Flex for the models OpenAI lists, and
+// ServiceTierDeferred as background requests (see
+// WithOpenAICompletionWindow). No other tier serves a route. Register a
+// backend for each tier under its own name, and select it with
+// TargetConfig.Backend.
 func WithServiceTier(tier ServiceTier) BackendOption {
 	return func(options *backendOptions) {
 		if err := tier.Validate(); err != nil {
@@ -105,6 +112,14 @@ func configuredBackendOptions(options []BackendOption) backendOptions {
 	if configured.vertexFlex && configured.serviceTier != "" {
 		configured.err = errors.New("vertex flex and a service tier are exclusive")
 	}
+	if configured.err == nil {
+		switch {
+		case (configured.serviceTier == ServiceTierDeferred) != (configured.openAICompletionWindow != ""):
+			configured.err = errors.New("the deferred service tier and WithOpenAICompletionWindow require each other")
+		case configured.openAIFlexStandardFallback && configured.serviceTier != ServiceTierFlex:
+			configured.err = errors.New("WithOpenAIFlexStandardFallback requires WithServiceTier(ServiceTierFlex)")
+		}
+	}
 	return configured
 }
 
@@ -131,6 +146,9 @@ func VertexBackend(name string, cfg VertexConfig, options ...BackendOption) Back
 		build: func(region string, routes []modelrouter.Route) (*Router, error) {
 			if configured.err != nil {
 				return nil, configured.err
+			}
+			if err := configured.rejectOpenAIOptions(); err != nil {
+				return nil, err
 			}
 			flex := configured.vertexFlex || configured.serviceTier == ServiceTierFlex
 			if configured.vertexFlexStandardFallback && !flex {
@@ -162,6 +180,9 @@ func bedrockBackend(name string, cfg awsauth.Config, newTransport bedrockRuntime
 			if configured.vertexFlex || configured.vertexFlexStandardFallback {
 				return nil, errors.New("vertex flex requires a Vertex backend")
 			}
+			if err := configured.rejectOpenAIOptions(); err != nil {
+				return nil, err
+			}
 			selected := cfg
 			selected.Region = region
 			return newBedrockRuntimeRouter(selected, configured.systemOne, configured.serviceTier, newTransport, routes...)
@@ -185,16 +206,28 @@ func AnthropicBackend(name string, cfg anthropicauth.Config) Backend {
 
 // OpenAIBackend captures OpenAI first-party workload identity configuration
 // for the Responses protocol. Target regions are ignored, and credentials are
-// discovered only on the first request.
-func OpenAIBackend(name string, cfg openaiauth.Config) Backend {
+// discovered only on the first request. WithServiceTier selects Flex or
+// ServiceTierDeferred, the latter with WithOpenAICompletionWindow.
+func OpenAIBackend(name string, cfg openaiauth.Config, options ...BackendOption) Backend {
+	return openAIBackend(name, cfg, http.DefaultTransport, options...)
+}
+
+// openAIBackend is OpenAIBackend over transport, so tests can serve the API.
+func openAIBackend(name string, cfg openaiauth.Config, transport http.RoundTripper, options ...BackendOption) Backend {
+	configured := configuredBackendOptions(options)
 	backend := NewAdapterBackend(name, modelrouter.ProviderOpenAI, func(string) (AdapterRegistrations, error) {
-		adapter, err := NewOpenAIDirectResponsesAdapter(cfg)
+		serving, err := configured.openAIServing()
+		if err != nil {
+			return AdapterRegistrations{}, err
+		}
+		adapter, err := newOpenAIDirectResponsesAdapter(cfg, transport, serving)
 		if err != nil {
 			return AdapterRegistrations{}, err
 		}
 		return AdapterRegistrations{OpenAIResponses: []OpenAIResponsesRegistration{{Provider: modelrouter.ProviderOpenAI, Adapter: adapter}}}, nil
 	})
 	backend.region = func(string) string { return "" }
+	backend.serviceTier = configured.serviceTier
 	return backend
 }
 

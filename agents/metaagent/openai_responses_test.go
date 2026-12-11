@@ -168,7 +168,7 @@ func TestOpenAIDirectResponsesWorkloadIdentity(t *testing.T) {
 	idToken, googleRequests := fakeGoogleIDTokenADC(t)
 	fake := newFakeOpenAI(t)
 	cfg := openaiauth.Config{IdentityProviderID: "idp_" + rand.Text(), ServiceAccountID: rand.Text()}
-	adapter, err := newOpenAIDirectResponsesAdapter(cfg, fake)
+	adapter, err := newOpenAIDirectResponsesAdapter(cfg, fake, openAIServing{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +245,7 @@ func TestOpenAIDirectResponsesBaseURL(t *testing.T) {
 	fake := newFakeOpenAI(t)
 	fake.apiHost = "us.api.openai.com"
 	cfg := openaiauth.Config{IdentityProviderID: "idp_x", ServiceAccountID: "sa", BaseURL: "https://us.api.openai.com/v1"}
-	adapter, err := newOpenAIDirectResponsesAdapter(cfg, fake)
+	adapter, err := newOpenAIDirectResponsesAdapter(cfg, fake, openAIServing{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,6 +269,9 @@ func TestOpenAIDirectResponsesBaseURL(t *testing.T) {
 	defer fake.mu.Unlock()
 	if len(fake.exchanges) != 1 || len(fake.requests) != 1 {
 		t.Errorf("exchanges, Responses requests: got = %d, %d, want = 1, 1", len(fake.exchanges), len(fake.requests))
+	}
+	if len(fake.bodies) == 1 && fake.bodies[0]["store"] != false {
+		t.Errorf("create store: got = %v, want = false", fake.bodies[0]["store"])
 	}
 }
 
@@ -321,7 +324,7 @@ func testOpenAIDirectRedirect(t *testing.T, status int, location string) {
 		t.Fatal(err)
 	}
 	transport := &redirectingOpenAI{fakeOpenAI: newFakeOpenAI(t), status: status, location: target}
-	adapter, err := newOpenAIDirectResponsesAdapter(openaiauth.Config{IdentityProviderID: "idp_x", ServiceAccountID: "sa"}, transport)
+	adapter, err := newOpenAIDirectResponsesAdapter(openaiauth.Config{IdentityProviderID: "idp_x", ServiceAccountID: "sa"}, transport, openAIServing{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -354,7 +357,7 @@ func TestOpenAIDirectResponsesAdapterValidation(t *testing.T) {
 			t.Errorf("config %+v: got = %v, want ErrInvalidAdapter", cfg, err)
 		}
 	}
-	if _, err := newOpenAIDirectResponsesAdapter(valid, nil); !errors.Is(err, ErrInvalidAdapter) {
+	if _, err := newOpenAIDirectResponsesAdapter(valid, nil, openAIServing{}); !errors.Is(err, ErrInvalidAdapter) {
 		t.Errorf("nil transport: got = %v, want ErrInvalidAdapter", err)
 	}
 	adapter, err := NewOpenAIDirectResponsesAdapter(valid)

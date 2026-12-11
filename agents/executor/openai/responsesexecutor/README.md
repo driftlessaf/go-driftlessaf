@@ -18,7 +18,8 @@ Requests use `store: false` and replay native input/output items instead of
 `previous_response_id`. Encrypted reasoning content is preserved on the wire
 but removed from opt-in trace payloads. Streaming text and argument deltas are
 consumed through the SDK; only a completed response can dispatch tools. An
-interrupted stream can't execute a partial function call.
+interrupted stream can't execute a partial function call. In background mode
+the executor polls for the completed response instead of streaming.
 
 The executor uses the shared terminal-submission gate. Ordinary tools finish
 before terminal validators run, including when the terminal call appears first
@@ -29,9 +30,9 @@ in a parallel batch. Only an accepted, validated submission commits a result.
 - The defaults are 200 turns, 32,768 output tokens per request, and 10 concurrent
   tools. Set concurrency to 1 when tool handlers share unsynchronized state.
 - Requests inherit the execution deadline by default. Set `RequestTimeout` to
-  bound each streaming HTTP attempt, or `ExecutionTimeout` to change the
-  30-minute conversation deadline. Neither setting extends a shorter caller
-  deadline. Negative durations are rejected. These are total, not idle, timeouts.
+  bound each HTTP call (one stream, or one background create or poll), or
+  `ExecutionTimeout` to change the 30-minute conversation deadline. Neither setting extends a shorter
+  caller deadline. Negative durations are rejected. These are total, not idle, timeouts.
   For routed agents, use `metaagent.Config.ResponsesRequestTimeout` and
   `ResponsesExecutionTimeout`; other routed protocols reject these settings.
 - Requests and individual tool results are limited to 8 MiB. Streams are limited
@@ -49,8 +50,9 @@ in a parallel batch. Only an accepted, validated submission commits a result.
 - Three consecutive turns without usable tool work or an accepted submission
   end the execution. This bounds correction of invalid JSON, invalid terminal
   payloads, unknown tools, and refusals.
-- HTTP 429, 500, 502, 503, and 504 responses can retry twice before a stream starts.
-  Partial streams don't retry: completion and usage may be unknown. The SDK's
+- HTTP 429, 500, 502, 503, and 504 responses can retry twice before a stream
+  starts, or for a background create call. Partial streams don't retry:
+  completion and usage may be unknown. The SDK's
   own retries are disabled. Error diagnostics omit raw provider bodies, messages,
   URLs, and headers. Before streaming starts, HTTP failures retain allowlisted
   error codes and request IDs with a canonical UUID or `req_` plus 32 hexadecimal
@@ -88,6 +90,32 @@ recognized provider-reported level that differs from the request fails the
 execution.
 Explicit thinking budgets, sampling controls, explicit prompt-cache boundaries,
 hosted tools, and configurable refusal nudges aren't advertised.
+
+## Service tiers and background mode
+
+`ServiceTier` is sent as `service_tier` on every request. Three settings build
+on it:
+
+- `ServiceTier` set to flex sends the request on Flex processing.
+  `FlexStandardFallback` (flex only) resends a request once at the default tier
+  when Flex answers 429 Resource Unavailable after the retries. The resend gets
+  no retries, since it bills at the standard rate. Other errors never fall back.
+- `BackgroundWindow` (`2h` or `8h`) sends each request with `background: true`
+  and that completion window, on the default tier, then polls it instead of
+  streaming. It can't combine with another tier, `SuspendTool`, or
+  `SuspendOnSubmit`. Set `ExecutionTimeout` above the window times the turns.
+- `BackgroundPollInterval` is the wait between polls, 15 seconds by default.
+  A failed poll that may be transient (429, 5xx, a transport or decoding
+  failure, or the per-call timeout) is followed by the next poll, up to 10
+  failures in a row. Once the create call returns an ID, a failure never
+  creates a new response, since that would bill the request twice: a poll
+  failure that ends the run is returned as a final error. The executor
+  cancels a response it abandons, on a best-effort basis with a 10-second
+  limit, so a failed cancel only logs a warning.
+
+Each turn's trace records the service tier the response reports, not the one
+requested, and background turns record `background_2h` or `background_8h` as
+the inference mode.
 
 ## Suspend and resume
 

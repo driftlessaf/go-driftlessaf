@@ -28,7 +28,10 @@ type OpenAIResponsesBinding struct {
 	plan           modelrouter.Plan
 	service        responses.ResponseService
 	resourceLabels map[string]string
-	initialized    bool
+	// serving is the service tier the agent requests. It is zero for an
+	// adapter that sets none.
+	serving     openAIServing
+	initialized bool
 }
 
 // NewOpenAIResponsesBinding validates plan and constructs a Responses binding.
@@ -123,6 +126,7 @@ type responsesAgent[Req promptbuilder.Bindable, Resp, CB any] struct {
 func newRoutedResponsesAgent[Req promptbuilder.Bindable, Resp, CB any](binding OpenAIResponsesBinding, config Config[Resp, CB]) (Agent[Req, Resp, CB], error) {
 	attribution := routedAttribution(binding.Plan())
 	attribution.Serving.Location = binding.ResourceLabels()["region"]
+	tier := binding.serving.apiTier()
 	executor, err := responsesexecutor.New[Req](binding.Responses(), responsesexecutor.Config[Resp]{
 		Model:               binding.Plan().ProviderModelID(),
 		Attribution:         attribution,
@@ -141,6 +145,11 @@ func newRoutedResponsesAgent[Req promptbuilder.Bindable, Resp, CB any](binding O
 		LogProviderErrors:   config.ResponsesLogProviderErrors,
 		SuspendTool:         suspendFunctionTool(config.SuspendToolName, config.SuspendToolDescription),
 		SuspendOnSubmit:     config.SuspendOnSubmit,
+
+		ServiceTier:            tier,
+		FlexStandardFallback:   binding.serving.flexFallback,
+		BackgroundWindow:       string(binding.serving.window),
+		BackgroundPollInterval: binding.serving.pollInterval,
 	})
 	if err != nil {
 		return nil, err
