@@ -124,6 +124,26 @@ func TestWorkQueue(t *testing.T) {
 	conformance.TestLeases(t, 3*RefreshInterval, func(identity string) workqueue.Interface {
 		return NewWorkQueue(client.Bucket(bucket), 5, WithIdentity(identity))
 	})
+
+	// Races between claims only show at volume, with each claimer on its own
+	// client the way separate dispatchers are.
+	size := conformance.ContentionOptions{Instances: 10, Keys: 2000}
+	if testing.Short() {
+		size = conformance.ContentionOptions{Instances: 4}
+	}
+	// Created here, as the ctor runs inside TestContention's subtest.
+	clients := make(map[string]*storage.Client, size.Instances)
+	for i := range size.Instances {
+		c, err := storage.NewClient(t.Context())
+		if err != nil {
+			t.Fatalf("Failed to create client: %v", err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+		clients[fmt.Sprintf("claimer-%d", i)] = c
+	}
+	conformance.TestContention(t, size, func(identity string) workqueue.Interface {
+		return NewWorkQueue(clients[identity].Bucket(bucket), 100, WithIdentity(identity))
+	})
 }
 
 // listedFields returns the object attributes named inside the items(...) group

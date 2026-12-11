@@ -1337,7 +1337,12 @@ func drain(t *testing.T, wq workqueue.Interface) error {
 	t.Helper()
 	// Match checkQueue: derive from t.Context() but drop cancellation, so drain
 	// works from t.Cleanup, where since Go 1.24 t.Context() is already canceled.
-	ctx := context.WithoutCancel(t.Context())
+	return drainContext(context.WithoutCancel(t.Context()), wq)
+}
+
+// drainContext starts and completes every key in wq until it is empty, or
+// ctx ends.
+func drainContext(ctx context.Context, wq workqueue.Interface) error {
 	for {
 		wip, qd, _, err := wq.Enumerate(ctx)
 		if err != nil {

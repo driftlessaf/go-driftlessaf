@@ -41,6 +41,13 @@ func TestWorkQueue(t *testing.T) {
 	conformance.TestTenantFairness(t, func(limit int, tenant workqueue.TenantFunc) workqueue.Interface {
 		return NewWorkQueue(limit, WithTenant(tenant))
 	})
+
+	// The instances share one queue, as dispatchers share one store. An
+	// in-memory queue has a single identity, so identity goes unrecorded.
+	shared := NewWorkQueue(20)
+	conformance.TestContention(t, conformance.ContentionOptions{}, func(string) workqueue.Interface {
+		return shared
+	})
 }
 
 func TestRefundAttemptPriorityBackoff(t *testing.T) {

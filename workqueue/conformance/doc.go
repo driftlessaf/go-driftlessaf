@@ -8,5 +8,6 @@ SPDX-License-Identifier: Apache-2.0
 //
 // Use TestSemantics and TestConcurrency to verify that a workqueue.Interface
 // implementation satisfies the expected behavioral contracts. A durable
-// implementation that leases in-progress keys also runs TestLeases.
+// implementation that leases in-progress keys also runs TestLeases, and one
+// that several dispatchers share runs TestContention.
 package conformance
