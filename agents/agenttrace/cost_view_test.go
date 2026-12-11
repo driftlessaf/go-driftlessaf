@@ -311,6 +311,7 @@ func TestCostViewResolvesModelIDs(t *testing.T) {
 		{id: "claude-fable-5-2@default", want: "claude-fable-5-2"},
 		{id: "anthropic/claude-fable-5-2@default", want: "claude-fable-5-2"},
 		{id: "claude-mythos-5-1", want: "claude-mythos-5-1"},
+		{id: "claude-mythos-5-2", want: "claude-mythos-5-2"},
 		// An experimental or unlisted ID has no list price, so it stays NULL
 		// rather than borrowing a near name's rates.
 		{id: "gemini-4-neon-exp", want: ""},
@@ -318,7 +319,6 @@ func TestCostViewResolvesModelIDs(t *testing.T) {
 		// A model with no row of its own stays NULL rather than matching a
 		// neighbouring version's row.
 		{id: "claude-mythos-5", want: ""},
-		{id: "claude-mythos-5-2", want: ""},
 	} {
 		t.Run(test.id, func(t *testing.T) {
 			got := resolve(test.id)

@@ -60,6 +60,8 @@ func TestResolve(t *testing.T) {
 	// Mythos 5.1 is Fable 5.1 under another id, with its window listed.
 	claudeMythos51 := claudeAutoToolChoice
 	claudeMythos51.ContextWindow = 1_000_000
+	claudeMythos52 := claude52
+	claudeMythos52.ContextWindow = 1_000_000
 	claudeOpus48 := claudeAdaptive
 	claudeOpus48.ContextWindow = 1_000_000
 	claudeHaiku55 := claudeAdaptive
@@ -130,9 +132,9 @@ func TestResolve(t *testing.T) {
 		{"claude-fable-5-2@default", claude52},
 		{"anthropic.claude-fable-5-2", claude52},
 		{"claude-fable-5-20", claudeAdaptive},
-		{"claude-mythos-5-2", claude52},
-		{"claude-mythos-5-2@default", claude52},
-		{"anthropic.claude-mythos-5-2", claude52},
+		{"claude-mythos-5-2", claudeMythos52},
+		{"claude-mythos-5-2@default", claudeMythos52},
+		{"anthropic.claude-mythos-5-2", claudeMythos52},
 		{"claude-opus-5-5", claudeOpus55},
 		{"claude-opus-5-5@default", claudeOpus55},
 		{"claude-opus-5", claudeAdaptive},

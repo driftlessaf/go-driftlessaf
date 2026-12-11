@@ -188,6 +188,7 @@ var contextWindows = map[string]int64{
 	// passes it through WithInputBudget.
 	// See: https://platform.claude.com/docs/en/build-with-claude/context-windows#context-window-sizes-by-model
 	"claude-mythos-5-1":               1_000_000,
+	"claude-mythos-5-2":               1_000_000,
 	"gemini-4-argon":                  1_048_576,
 	"gemini-4-argon-cyber-permissive": 1_048_576,
 	"gemini-4-hydrogen":               1_048_576,
