@@ -62,5 +62,11 @@ namespacing each entry under the observer.
 
 The report subpackage turns a NamespacedObserver[*ResultCollector] tree into
 markdown evaluation reports.
+
+# Replaying tool calls
+
+The replay subpackage records an agent's tool calls against live systems and
+serves the recorded responses offline, so an eval case keeps the data it was
+graded against.
 */
 package evals
