@@ -32,6 +32,10 @@ integration, and error handling.
 | `GCP_REGION` | `global` | Vertex AI region |
 | `AGENT_MODEL` | `gemini-4-hydrogen` | Model identifier passed to Vertex AI |
 | `MAX_FIX_ATTEMPTS` | `2` | Max agent invocations per PR generation, where a generation is the hash of SHA, title, and body |
+| `ENABLE_ASK_A_FRIEND` | `false` | Opt-in demo: advertises the `ask_a_friend` suspend tool. Requires `ENABLE_AUTOFIX=true` and a `claude-*` `AGENT_MODEL`. |
+| `CHECKPOINT_BUCKET` | — | GCS bucket for durable parked checkpoints; questions are posted as PR comments and answered with `/answer <text>`. Without it, a node-local file and in-memory answers are used (not durable). |
+| `ASK_A_FRIEND_WAKE_INTERVAL` | `30s` | How often a parked run is polled for an answer |
+| `ASK_A_FRIEND_SNAPSHOT_PATH` | `/tmp/ask-a-friend-checkpoints.jsonl` | Node-local checkpoint file used when `CHECKPOINT_BUCKET` is unset |
 
 **Switching to Claude Sonnet:**
 
@@ -41,13 +45,15 @@ AGENT_MODEL=claude-sonnet-5-5
 
 ## Agent tools
 
-The agent is given two tools, both backed by `func` callbacks against the GitHub
+The agent is given two tools (plus an optional third, below), both backed by `func` callbacks against the GitHub
 client so they can be unit-tested without a live API:
 
 - `update_pr_title` — Updates the PR title. Validates the new title against
   `prvalidation.ConventionalCommitRegex` and a 72-character limit before calling GitHub.
 - `update_pr_description` — Updates the PR body. Validates the new description is at
   least 20 characters after trimming.
+- `ask_a_friend` — Only when `ENABLE_ASK_A_FRIEND=true`. A suspend tool that pauses
+  the run with a question; the run resumes once a friend answers.
 
 After the agent finishes, the reconciler re-fetches the PR, re-runs `prvalidation.ValidatePR`,
 and records the outcome in the Check Run via `statusmanager`. The recorded outcome includes
@@ -100,6 +106,8 @@ github-pr-autofix/
 └── cmd/reconciler/
     ├── main.go       # Reconciler with label gating, attempt budget, agent orchestration
     ├── agent.go      # Metaagent construction (Gemini/Claude via Vertex AI)
+    ├── askafriend.go      # Suspend/resume ask-a-friend lifecycle
+    ├── askafriend_test.go # Tests for the ask-a-friend lifecycle
     ├── prtools.go    # PRTools callbacks + ToolProvider implementation
     ├── prompts.go    # System and user prompts
     ├── types.go      # PRContext (request) and PRFixResult (response)
