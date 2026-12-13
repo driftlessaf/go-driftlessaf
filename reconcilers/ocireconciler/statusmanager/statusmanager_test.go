@@ -209,17 +209,12 @@ func TestStatusManagerWithoutRepositoryOverride(t *testing.T) {
 	t.Log("Verified that same digest hash in different repository has no shared status")
 }
 
-// TestStatusManagerLargePayload demonstrates that a large status payload now
-// signs and round-trips successfully through Rekor.
-//
-// The previous Rekor v1 hashedrekord path uploaded the entire DSSE payload to
-// Rekor, whose reverse proxy caps requests at ~150 MB. To avoid 502s the manager
-// rejected any status over StatusJSONSizeLimit (~88 MB) up front, and a now-deleted
-// TestStatusManagerSizeLimit asserted that rejection on a 100 MB payload.
+// TestStatusManagerLargePayload verifies that a large status payload signs,
+// is stored, and round-trips intact.
 //
 // Rekor v2 hashedrekord bundles upload only the artifact hash to Rekor; the full
-// bundle lives in the OCI registry only. So a 200 MB payload, well past anything
-// the v1 path could carry, now signs, stores, and reads back intact.
+// bundle lives in the OCI registry only. So a 200 MB payload is not limited by
+// Rekor request size caps.
 func TestStatusManagerLargePayload(t *testing.T) {
 	local := statusmanagertesting.NewLocal(t)
 	ctx := t.Context()
@@ -237,9 +232,7 @@ func TestStatusManagerLargePayload(t *testing.T) {
 
 	session := manager.NewSession(digest)
 
-	// 200 MB is well past both the old StatusJSONSizeLimit (~88 MB) and the ~150 MB
-	// Rekor v1 proxy cap (which 502'd once base64/DSSE-wrapped), so it exercises
-	// exactly the case the fix targets.
+	// 200 MB is a payload large enough to exercise the full-bundle-in-registry path.
 	largeData := strings.Repeat("x", 200*1024*1024)
 	status := &statusmanager.Status[LargeTestStatus]{
 		Details: LargeTestStatus{Data: largeData},
