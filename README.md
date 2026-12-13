@@ -56,7 +56,7 @@ This repository contains two Go modules — the root `chainguard.dev/driftlessaf
 library and the `chainguard.dev/driftlessaf/examples` module. Build and test each
 from its own directory.
 
-Go 1.25.8 or newer is required, as specified in both `go.mod` files.
+Go 1.27.0 or newer is required, as specified in both `go.mod` files.
 
 Root library:
 
