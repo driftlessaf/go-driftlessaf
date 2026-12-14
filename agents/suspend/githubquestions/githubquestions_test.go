@@ -36,11 +36,11 @@ func (f *fakeBackend) listComments(_ context.Context, _, _ string, _ int) ([]*gi
 func (f *fakeBackend) createComment(_ context.Context, _, _ string, _ int, body string) error {
 	f.nextID++
 	f.comments = append(f.comments, &github.IssueComment{
-		ID:   github.Ptr(f.nextID),
-		Body: github.Ptr(body),
+		ID:   new(f.nextID),
+		Body: new(body),
 		//nolint:staticcheck // SA1019 is about Events API payloads; the issue-comments REST endpoint this store reads still returns author_association.
-		AuthorAssociation: github.Ptr("NONE"),
-		User:              &github.User{Type: github.Ptr("Bot")},
+		AuthorAssociation: new("NONE"),
+		User:              &github.User{Type: new("Bot")},
 		CreatedAt:         &github.Timestamp{Time: time.Date(2026, 7, 20, 0, 0, int(f.nextID), 0, time.UTC)},
 	})
 	return nil
@@ -49,7 +49,7 @@ func (f *fakeBackend) createComment(_ context.Context, _, _ string, _ int, body 
 func (f *fakeBackend) editComment(_ context.Context, _, _ string, commentID int64, body string) error {
 	for _, c := range f.comments {
 		if c.GetID() == commentID {
-			c.Body = github.Ptr(body)
+			c.Body = new(body)
 			return nil
 		}
 	}
@@ -60,11 +60,11 @@ func (f *fakeBackend) editComment(_ context.Context, _, _ string, commentID int6
 func (f *fakeBackend) reply(body, association string) {
 	f.nextID++
 	f.comments = append(f.comments, &github.IssueComment{
-		ID:   github.Ptr(f.nextID),
-		Body: github.Ptr(body),
+		ID:   new(f.nextID),
+		Body: new(body),
 		//nolint:staticcheck // SA1019 is about Events API payloads; the issue-comments REST endpoint this store reads still returns author_association.
-		AuthorAssociation: github.Ptr(association),
-		User:              &github.User{Type: github.Ptr("User")},
+		AuthorAssociation: new(association),
+		User:              &github.User{Type: new("User")},
 		CreatedAt:         &github.Timestamp{Time: time.Date(2026, 7, 20, 0, 0, int(f.nextID), 0, time.UTC)},
 	})
 }
@@ -145,7 +145,7 @@ func TestAnswerAuthorization(t *testing.T) {
 			}
 			fb.reply("/answer yes", tc.association)
 			if tc.bot {
-				fb.comments[len(fb.comments)-1].User.Type = github.Ptr("Bot")
+				fb.comments[len(fb.comments)-1].User.Type = new("Bot")
 			}
 			if _, ok, err := s.Answer(t.Context(), testKey); err != nil || ok != tc.want {
 				t.Errorf("Answer: ok=%v err=%v, want ok=%v", ok, err, tc.want)
