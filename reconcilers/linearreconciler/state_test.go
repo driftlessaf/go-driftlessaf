@@ -6,7 +6,6 @@ SPDX-License-Identifier: Apache-2.0
 package linearreconciler
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -128,28 +127,28 @@ func TestStateManager_LoadSave_RoundTrip(t *testing.T) {
 	sm := client.NewStateManager(issue)
 
 	var state testBotState
-	found, err := sm.Load(context.Background(), &state)
+	found, err := sm.Load(t.Context(), &state)
 	if err != nil {
 		t.Fatalf("Load failed: %v", err)
 	}
 	if !found {
-		t.Fatal("expected state to be found")
+		t.Fatalf("found: got = %t, want = %t", found, true)
 	}
 
 	// Bot data should be populated.
 	if state.Location != "Engine Room" {
-		t.Errorf("Location = %q, want %q", state.Location, "Engine Room")
+		t.Errorf("Location: got = %q, want = %q", state.Location, "Engine Room")
 	}
 	if state.Health != 80 {
-		t.Errorf("Health = %d, want %d", state.Health, 80)
+		t.Errorf("Health: got = %d, want = %d", state.Health, 80)
 	}
 
 	// Metadata should be extracted into StateManager.
 	if sm.commentID != "comment-42" {
-		t.Errorf("commentID = %q, want %q", sm.commentID, "comment-42")
+		t.Errorf("commentID: got = %q, want = %q", sm.commentID, "comment-42")
 	}
 	if sm.lastProcessedCommentID != "lpc-1" {
-		t.Errorf("lastProcessedCommentID = %q, want %q", sm.lastProcessedCommentID, "lpc-1")
+		t.Errorf("lastProcessedCommentID: got = %q, want = %q", sm.lastProcessedCommentID, "lpc-1")
 	}
 }
 
@@ -175,12 +174,12 @@ func TestStateManager_BotStructStaysClean(t *testing.T) {
 
 	// Unmarshal into a map to verify no metadata keys leak through.
 	var raw map[string]json.RawMessage
-	found, err := sm.Load(context.Background(), &raw)
+	found, err := sm.Load(t.Context(), &raw)
 	if err != nil {
 		t.Fatalf("Load failed: %v", err)
 	}
 	if !found {
-		t.Fatal("expected state to be found")
+		t.Fatalf("found: got = %t, want = %t", found, true)
 	}
 
 	if _, ok := raw["_commentId"]; ok {
@@ -205,12 +204,12 @@ func TestStateManager_LoadNoAttachment(t *testing.T) {
 	sm := client.NewStateManager(issue)
 
 	var state testBotState
-	found, err := sm.Load(context.Background(), &state)
+	found, err := sm.Load(t.Context(), &state)
 	if err != nil {
 		t.Fatalf("Load failed: %v", err)
 	}
 	if found {
-		t.Error("expected state not found for empty attachments")
+		t.Errorf("found: got = %t, want = %t", found, false)
 	}
 }
 
@@ -229,10 +228,10 @@ func TestStateManager_UnprocessedComments_LoopPrevention(t *testing.T) {
 	// First call: should return the unprocessed comment.
 	unprocessed := sm.UnprocessedComments(botID)
 	if len(unprocessed) != 1 {
-		t.Fatalf("expected 1 unprocessed comment, got %d", len(unprocessed))
+		t.Fatalf("unprocessed comments: got = %d, want = %d", len(unprocessed), 1)
 	}
 	if unprocessed[0].ID != "c2" {
-		t.Errorf("unprocessed[0].ID = %q, want %q", unprocessed[0].ID, "c2")
+		t.Errorf("unprocessed[0].ID: got = %q, want = %q", unprocessed[0].ID, "c2")
 	}
 
 	// Simulate what Save does: mark pending comments as processed.
@@ -242,7 +241,7 @@ func TestStateManager_UnprocessedComments_LoopPrevention(t *testing.T) {
 	// Second call (simulating re-reconciliation): should return nil.
 	unprocessed = sm.UnprocessedComments(botID)
 	if len(unprocessed) != 0 {
-		t.Errorf("expected 0 unprocessed comments after marking processed, got %d", len(unprocessed))
+		t.Errorf("unprocessed comments after marking processed: got = %d, want = %d", len(unprocessed), 0)
 	}
 }
 
@@ -262,7 +261,7 @@ func TestStateManager_UnprocessedComments_NewCommentBreaksLoop(t *testing.T) {
 	// Should return nil since c2 is already processed.
 	unprocessed := sm.UnprocessedComments(botID)
 	if len(unprocessed) != 0 {
-		t.Fatalf("expected 0 unprocessed comments, got %d", len(unprocessed))
+		t.Fatalf("unprocessed comments: got = %d, want = %d", len(unprocessed), 0)
 	}
 
 	// Now a new comment arrives.
@@ -273,10 +272,10 @@ func TestStateManager_UnprocessedComments_NewCommentBreaksLoop(t *testing.T) {
 	// Should return the new comment.
 	unprocessed = sm.UnprocessedComments(botID)
 	if len(unprocessed) != 2 {
-		t.Fatalf("expected 2 unprocessed comments, got %d", len(unprocessed))
+		t.Fatalf("unprocessed comments: got = %d, want = %d", len(unprocessed), 2)
 	}
 	if unprocessed[1].ID != "c3" {
-		t.Errorf("unprocessed[1].ID = %q, want %q", unprocessed[1].ID, "c3")
+		t.Errorf("unprocessed[1].ID: got = %q, want = %q", unprocessed[1].ID, "c3")
 	}
 }
 
@@ -302,17 +301,17 @@ func TestStateManager_SaveMarksProcessed(t *testing.T) {
 	// Get unprocessed comments — sets pendingComments.
 	unprocessed := sm.UnprocessedComments(botID)
 	if len(unprocessed) != 1 {
-		t.Fatalf("expected 1 unprocessed comment, got %d", len(unprocessed))
+		t.Fatalf("unprocessed comments: got = %d, want = %d", len(unprocessed), 1)
 	}
 
 	// Save should mark them as processed.
 	state := testBotState{Location: "Bridge", Health: 100}
-	if err := sm.Save(context.Background(), &state); err != nil {
+	if err := sm.Save(t.Context(), &state); err != nil {
 		t.Fatalf("Save failed: %v", err)
 	}
 
 	if sm.lastProcessedCommentID != "c2" {
-		t.Errorf("lastProcessedCommentID = %q, want %q", sm.lastProcessedCommentID, "c2")
+		t.Errorf("lastProcessedCommentID: got = %q, want = %q", sm.lastProcessedCommentID, "c2")
 	}
 	if sm.pendingComments != nil {
 		t.Error("pendingComments should be nil after Save")
@@ -331,20 +330,20 @@ func TestStateManager_UpsertBotComment_TracksID(t *testing.T) {
 	sm := client.NewStateManager(issue)
 
 	// First call should create a new comment.
-	if err := sm.UpsertBotComment(context.Background(), "hello"); err != nil {
+	if err := sm.UpsertBotComment(t.Context(), "hello"); err != nil {
 		t.Fatalf("UpsertBotComment failed: %v", err)
 	}
 	if sm.commentID != "new-comment-1" {
-		t.Errorf("commentID = %q, want %q", sm.commentID, "new-comment-1")
+		t.Errorf("commentID: got = %q, want = %q", sm.commentID, "new-comment-1")
 	}
 
 	// Second call should update (commentID is now set).
-	if err := sm.UpsertBotComment(context.Background(), "updated"); err != nil {
+	if err := sm.UpsertBotComment(t.Context(), "updated"); err != nil {
 		t.Fatalf("UpsertBotComment update failed: %v", err)
 	}
 	// ID should remain the same.
 	if sm.commentID != "new-comment-1" {
-		t.Errorf("commentID = %q, want %q", sm.commentID, "new-comment-1")
+		t.Errorf("commentID: got = %q, want = %q", sm.commentID, "new-comment-1")
 	}
 }
 
@@ -400,7 +399,7 @@ func TestStateManager_SaveInjectsMetadata(t *testing.T) {
 	sm.lastProcessedCommentID = "lpc-99"
 
 	state := testBotState{Location: "Bridge", Health: 100}
-	if err := sm.Save(context.Background(), &state); err != nil {
+	if err := sm.Save(t.Context(), &state); err != nil {
 		t.Fatalf("Save failed: %v", err)
 	}
 
@@ -415,7 +414,7 @@ func TestStateManager_SaveInjectsMetadata(t *testing.T) {
 		t.Fatalf("missing _commentId in uploaded data: %v", err)
 	}
 	if commentID != "comment-42" {
-		t.Errorf("_commentId = %q, want %q", commentID, "comment-42")
+		t.Errorf("_commentId: got = %q, want = %q", commentID, "comment-42")
 	}
 
 	var lastProcessed string
@@ -423,7 +422,7 @@ func TestStateManager_SaveInjectsMetadata(t *testing.T) {
 		t.Fatalf("missing _lastProcessedCommentId in uploaded data: %v", err)
 	}
 	if lastProcessed != "lpc-99" {
-		t.Errorf("_lastProcessedCommentId = %q, want %q", lastProcessed, "lpc-99")
+		t.Errorf("_lastProcessedCommentId: got = %q, want = %q", lastProcessed, "lpc-99")
 	}
 
 	// Bot data should also be present.
@@ -432,7 +431,7 @@ func TestStateManager_SaveInjectsMetadata(t *testing.T) {
 		t.Fatalf("missing location in uploaded data: %v", err)
 	}
 	if location != "Bridge" {
-		t.Errorf("location = %q, want %q", location, "Bridge")
+		t.Errorf("location: got = %q, want = %q", location, "Bridge")
 	}
 }
 
@@ -513,10 +512,10 @@ func TestStateManager_SaveUploadsBeforeDeleting(t *testing.T) {
 
 	want := []string{"put", "create", "delete", "delete"}
 	if got := ops(); !slices.Equal(got, want) {
-		t.Errorf("ops = %v, want %v", got, want)
+		t.Errorf("ops: got = %v, want = %v", got, want)
 	}
 	if got, want := deleted(), []string{"att-1", "att-2"}; !slices.Equal(got, want) {
-		t.Errorf("deleted = %v, want %v", got, want)
+		t.Errorf("deleted: got = %v, want = %v", got, want)
 	}
 }
 
@@ -536,7 +535,7 @@ func TestStateManager_SaveCreateSuccessFalseDeletesNothing(t *testing.T) {
 		t.Fatal("Save succeeded, want error")
 	}
 	if got := deleted(); len(got) != 0 {
-		t.Errorf("deleted = %v, want none", got)
+		t.Errorf("deleted: got = %v, want = none", got)
 	}
 }
 
@@ -557,13 +556,13 @@ func TestStateManager_SaveFailedUploadDeletesNothing(t *testing.T) {
 		t.Fatal("Save succeeded, want upload error")
 	}
 	if !strings.Contains(err.Error(), "uploading state attachment") {
-		t.Errorf("error = %v, want upload error", err)
+		t.Errorf("error: got = %v, want = upload error", err)
 	}
 	if got := deleted(); len(got) != 0 {
-		t.Errorf("deleted = %v, want none", got)
+		t.Errorf("deleted: got = %v, want = none", got)
 	}
 	if got := ops(); slices.Contains(got, "delete") {
-		t.Errorf("ops = %v, want no delete", got)
+		t.Errorf("ops: got = %v, want = no delete", got)
 	}
 }
 
