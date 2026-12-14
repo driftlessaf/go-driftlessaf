@@ -19,6 +19,7 @@ import (
 	"chainguard.dev/driftlessaf/agents/executor/internal/telemetry"
 	"chainguard.dev/driftlessaf/agents/executor/retry"
 	"chainguard.dev/driftlessaf/agents/internal/calltiming"
+	"chainguard.dev/driftlessaf/agents/internal/frameworktext"
 	"chainguard.dev/driftlessaf/agents/metrics"
 	"chainguard.dev/driftlessaf/agents/promptbuilder"
 	"chainguard.dev/driftlessaf/agents/result"
@@ -361,7 +362,7 @@ func (e *executor[Request, Response]) Execute(
 				map[string]any{"arguments": tc.Function.Arguments},
 				fmt.Errorf("%w: %q", agenttrace.ErrUnknownTool, tc.Function.Name))
 			res = map[string]any{
-				"error":           fmt.Sprintf("unknown tool: %q", tc.Function.Name),
+				"error":           frameworktext.UnknownTool(tc.Function.Name),
 				"available_tools": availableTools,
 			}
 		}
@@ -474,7 +475,7 @@ func (e *executor[Request, Response]) Execute(
 			if len(malformed) > 0 {
 				if err := retryInvalidResponse(turn,
 					fmt.Sprintf("invalid JSON arguments for tools %v", malformed),
-					fmt.Sprintf("One or more tool calls contained invalid JSON arguments, so no tools were executed. Try the complete tool-call turn again using JSON objects for the available tools: %v.", availableTools)); err != nil {
+					frameworktext.ChatInvalidToolArguments(availableTools)); err != nil {
 					return response, true, err
 				}
 				return response, false, nil
@@ -551,7 +552,7 @@ func (e *executor[Request, Response]) Execute(
 
 			reqParams.Messages = append(reqParams.Messages, assistantMessage(choice.Message))
 			reqParams.Messages = append(reqParams.Messages,
-				openai.UserMessage(fmt.Sprintf("You must call the %s tool to return your response. Do not respond with plain text. If you encountered an error or cannot complete the task, call %s with an appropriate error or summary.", submitToolName, submitToolName)),
+				openai.UserMessage(frameworktext.SubmitRedirect(submitToolName)),
 			)
 			// Note: we intentionally do not set tool_choice here — some models (e.g. reasoning
 			// models) do not support named tool_choice and return 400. The user message alone
@@ -581,7 +582,7 @@ func (e *executor[Request, Response]) Execute(
 		case "", "stop":
 			if err := retryInvalidResponse(turn,
 				"no content and no tool calls",
-				"Your last response was empty. Please continue: call one of the available tools or provide your answer as text."); err != nil {
+				frameworktext.ChatEmptyTurn); err != nil {
 				return response, true, err
 			}
 			return response, false, nil

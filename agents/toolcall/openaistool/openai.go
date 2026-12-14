@@ -11,6 +11,7 @@ import (
 	"errors"
 
 	"chainguard.dev/driftlessaf/agents/agenttrace"
+	"chainguard.dev/driftlessaf/agents/internal/frameworktext"
 	"chainguard.dev/driftlessaf/agents/toolcall"
 	"chainguard.dev/driftlessaf/agents/toolcall/params"
 	"github.com/openai/openai-go/v3"
@@ -94,7 +95,7 @@ func toolParam(def toolcall.Definition) openai.ChatCompletionFunctionToolParam {
 	// Auto-inject reasoning as the first parameter.
 	props["reasoning"] = map[string]any{
 		"type":        "string",
-		"description": "Explain why you are making this tool call and what you hope to accomplish.",
+		"description": frameworktext.ToolReasoning,
 	}
 
 	for _, p := range def.Parameters {

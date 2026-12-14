@@ -10,6 +10,7 @@ import (
 	"errors"
 
 	"chainguard.dev/driftlessaf/agents/agenttrace"
+	"chainguard.dev/driftlessaf/agents/internal/frameworktext"
 	"chainguard.dev/driftlessaf/agents/toolcall"
 	"chainguard.dev/driftlessaf/agents/toolcall/googletool"
 	"github.com/invopop/jsonschema"
@@ -76,7 +77,7 @@ func googleInputSchema(properties map[string]*genai.Schema, required []string, f
 	if !omitReasoning {
 		input.Properties["reasoning"] = &genai.Schema{
 			Type:        genai.TypeString,
-			Description: reasoningDescription,
+			Description: frameworktext.SubmitReasoning,
 		}
 		input.Required = append([]string{"reasoning"}, required...)
 		if flat != nil {

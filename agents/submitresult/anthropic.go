@@ -11,6 +11,7 @@ import (
 	"fmt"
 
 	"chainguard.dev/driftlessaf/agents/agenttrace"
+	"chainguard.dev/driftlessaf/agents/internal/frameworktext"
 	"chainguard.dev/driftlessaf/agents/toolcall"
 	"chainguard.dev/driftlessaf/agents/toolcall/claudetool"
 	"chainguard.dev/driftlessaf/agents/toolcall/params"
@@ -78,7 +79,7 @@ func claudeInputSchema(properties map[string]any, required []string, omitReasoni
 	if !omitReasoning {
 		properties["reasoning"] = map[string]any{
 			"type":        "string",
-			"description": claudeReasoningDescription,
+			"description": frameworktext.ClaudeSubmitReasoning,
 		}
 		input.Required = append([]string{"reasoning"}, required...)
 	}

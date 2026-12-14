@@ -24,6 +24,7 @@ import (
 	"chainguard.dev/driftlessaf/agents/executor/internal/telemetry"
 	"chainguard.dev/driftlessaf/agents/executor/retry"
 	"chainguard.dev/driftlessaf/agents/internal/calltiming"
+	"chainguard.dev/driftlessaf/agents/internal/frameworktext"
 	"chainguard.dev/driftlessaf/agents/metrics"
 	"chainguard.dev/driftlessaf/agents/model"
 	"chainguard.dev/driftlessaf/agents/promptbuilder"
@@ -863,7 +864,7 @@ func (e *executor[Request, Response]) runConversation(
 				fmt.Errorf("%w: %q", agenttrace.ErrUnknownTool, toolUse.Name))
 
 			result = map[string]any{
-				"error":           fmt.Sprintf("unknown tool: %q", toolUse.Name),
+				"error":           frameworktext.UnknownTool(toolUse.Name),
 				"available_tools": availableTools,
 			}
 		}
@@ -968,13 +969,13 @@ func (e *executor[Request, Response]) runConversation(
 			anthropic.MessageParam{
 				Role: anthropic.MessageParamRoleAssistant,
 				Content: []anthropic.ContentBlockParamUnion{
-					anthropic.NewTextBlock(refusedTurnPlaceholder),
+					anthropic.NewTextBlock(frameworktext.RefusedTurnPlaceholder),
 				},
 			},
 			anthropic.MessageParam{
 				Role: anthropic.MessageParamRoleUser,
 				Content: []anthropic.ContentBlockParamUnion{
-					anthropic.NewTextBlock(refusalNudgeText(category)),
+					anthropic.NewTextBlock(frameworktext.RefusalNudge(category)),
 				},
 			},
 		)
@@ -1525,7 +1526,7 @@ func (e *executor[Request, Response]) runConversation(
 					"prompt_tokens", promptTokens,
 					"threshold", e.promptTokensBeforeFinalize)
 				e.nudgeFinalize(ctx, &params, "prompt_budget_finalize_nudge", submitToolName, !finalizeNudged,
-					fmt.Sprintf("This conversation is close to the model's context limit and cannot grow much further. Call the %s tool now to return your result based on what you have found so far; if it is rejected, fix it with as few tool calls as possible.", submitToolName))
+					frameworktext.PromptBudgetFinalize(submitToolName))
 				finalizeNudged = true
 			case !deadlineNudged && submitToolName != "" && nearDeadline(ctx, e.now(), e.finalizeBeforeDeadline):
 				// Ahead of the tool-call cap: the deadline ends the run, and
@@ -1533,7 +1534,7 @@ func (e *executor[Request, Response]) runConversation(
 				clog.InfoContext(ctx, "context deadline is near, nudging model to emit result",
 					"threshold", e.finalizeBeforeDeadline)
 				e.nudgeFinalize(ctx, &params, "deadline_finalize_nudge", submitToolName, true,
-					fmt.Sprintf("The time allowed for this run is almost over. Call the %s tool now to return your result based on what you have found so far; if it is rejected, fix it with as few tool calls as possible.", submitToolName))
+					frameworktext.DeadlineFinalize(submitToolName))
 				deadlineNudged = true
 				finalizeNudged = true
 			case shouldNudgeFinalize(e.maxToolCallsBeforeFinalize, liveToolCalls, finalizeNudged, submitToolName):
@@ -1541,7 +1542,7 @@ func (e *executor[Request, Response]) runConversation(
 					"live_tool_calls", liveToolCalls,
 					"threshold", e.maxToolCallsBeforeFinalize)
 				e.nudgeFinalize(ctx, &params, "early_finalize_nudge", submitToolName, true,
-					fmt.Sprintf("You have gathered enough evidence. Call the %s tool now to return your result based on what you have found so far.", submitToolName))
+					frameworktext.EarlyFinalize(submitToolName))
 				finalizeNudged = true
 			}
 
@@ -1973,9 +1974,9 @@ func (e *executor[Request, Response]) evaluateSubmission(
 // tool only at the end.
 func textRedirectText(modelName, submitToolName string, roomToWork bool) string {
 	if roomToWork && model.Resolve(modelName).AutomaticToolChoiceOnly {
-		return fmt.Sprintf("Your last message was text, which nothing reads. If it described work still to do, do that work now with tool calls. Call the %s tool only when the task is complete, or when you cannot complete it, with what you established and what blocked you.", submitToolName)
+		return frameworktext.WorkFirstRedirect(submitToolName)
 	}
-	return fmt.Sprintf("You must call the %s tool to return your response. Do not respond with plain text. If you encountered an error or cannot complete the task, call %s with an appropriate error or summary.", submitToolName, submitToolName)
+	return frameworktext.SubmitRedirect(submitToolName)
 }
 
 // submitToolChoice steers terminal submission where the model permits it.

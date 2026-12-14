@@ -11,6 +11,7 @@ import (
 	"fmt"
 
 	"chainguard.dev/driftlessaf/agents/agenttrace"
+	"chainguard.dev/driftlessaf/agents/internal/frameworktext"
 	"chainguard.dev/driftlessaf/agents/toolcall"
 	"chainguard.dev/driftlessaf/agents/toolcall/openaistool"
 	"chainguard.dev/driftlessaf/agents/toolcall/params"
@@ -63,7 +64,7 @@ func openaiInputSchema(properties map[string]any, required []string, omitReasoni
 	if !omitReasoning {
 		properties["reasoning"] = map[string]any{
 			"type":        "string",
-			"description": reasoningDescription,
+			"description": frameworktext.SubmitReasoning,
 		}
 		input["required"] = append([]string{"reasoning"}, required...)
 	}

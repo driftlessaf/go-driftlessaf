@@ -10,6 +10,7 @@ import (
 	"slices"
 
 	"chainguard.dev/driftlessaf/agents/agenttrace"
+	"chainguard.dev/driftlessaf/agents/internal/frameworktext"
 	"chainguard.dev/driftlessaf/agents/toolcall"
 	"chainguard.dev/driftlessaf/agents/toolcall/params"
 	"google.golang.org/genai"
@@ -139,7 +140,7 @@ func toolParam(def toolcall.Definition) *genai.FunctionDeclaration {
 	// Auto-inject reasoning as the first parameter.
 	props["reasoning"] = &genai.Schema{
 		Type:        "string",
-		Description: "Explain why you are making this tool call and what you hope to accomplish.",
+		Description: frameworktext.ToolReasoning,
 	}
 
 	for _, p := range def.Parameters {

@@ -652,7 +652,8 @@ func WithForceSubmitToolChoice[Request promptbuilder.Bindable, Response any](def
 // row (a turn that completes without a refusal resets the count),
 // appends a synthetic user-turn message naming the refusal category and
 // instructing the model to continue via tool calls rather than a
-// natural-language response (see refusalNudgeText), then retries the turn.
+// natural-language response (see frameworktext.RefusalNudge), then retries
+// the turn.
 // If a retried turn also refuses and the bound is exhausted, the run fails
 // with a *RefusalError carrying the category and Anthropic's explanation.
 //

@@ -25,6 +25,7 @@ import (
 	"chainguard.dev/driftlessaf/agents/executor/internal/telemetry"
 	"chainguard.dev/driftlessaf/agents/executor/retry"
 	"chainguard.dev/driftlessaf/agents/internal/calltiming"
+	"chainguard.dev/driftlessaf/agents/internal/frameworktext"
 	"chainguard.dev/driftlessaf/agents/metrics"
 	"chainguard.dev/driftlessaf/agents/model"
 	"chainguard.dev/driftlessaf/agents/promptbuilder"
@@ -661,7 +662,7 @@ func (e *executor[Request, Response]) runConversation(
 			// The name is unregistered by definition on this branch, so it is
 			// model text: ToolName withholds it and the trace below keeps it.
 			clog.ErrorContext(ctx, "Unknown function call requested by model", "function", argLog.ToolName(call.Name))
-			toolResponse = googletool.Error(call, "Unknown function: %s", call.Name)
+			toolResponse = googletool.Error(call, "%s", frameworktext.GeminiUnknownFunction(call.Name))
 
 			// Record bad tool call for unknown function. The wrapped sentinel
 			// lets consumers single out the class with errors.Is instead of
@@ -1018,7 +1019,7 @@ func (e *executor[Request, Response]) runConversation(
 			// Ask the model to provide a more concise version. A truncated
 			// answer with no usable parts leaves the history without the
 			// request, so the nudge then carries the request again.
-			retryMsg := genai.Part{Text: "Your response exceeded the maximum output token limit. Please provide a more concise response that focuses on the most critical information while still completing the task."}
+			retryMsg := genai.Part{Text: frameworktext.GeminiMaxTokens}
 			retryParts := []*genai.Part{&retryMsg}
 			if lastExchangeDropped() {
 				var err error
@@ -1052,7 +1053,7 @@ func (e *executor[Request, Response]) runConversation(
 			}
 
 			// Send a message asking the model to try again with retry for transient errors
-			retryMsg := genai.Part{Text: fmt.Sprintf("The function call was malformed. Please try again using the available functions: %v", funcNames)}
+			retryMsg := genai.Part{Text: frameworktext.GeminiMalformedCall(funcNames)}
 			retryParts, err := replayLastInput(ctx, retryMsg)
 			if err != nil {
 				return zero, nil, true, err
@@ -1087,7 +1088,7 @@ func (e *executor[Request, Response]) runConversation(
 			}
 			clog.WarnContext(ctx, "Model returned an unusable response, asking it to continue",
 				"reason", what, "attempt", nudges, "turn", turn)
-			retryMsg := genai.Part{Text: "Your last response was empty. Please continue: either call one of the available functions or provide your answer as text."}
+			retryMsg := genai.Part{Text: frameworktext.GeminiEmptyTurn}
 			retryParts, err := replayLastInput(ctx, retryMsg)
 			if err != nil {
 				return nil, true, err
@@ -1288,7 +1289,7 @@ func (e *executor[Request, Response]) runConversation(
 
 			return zero, &modelRequest{
 				parts: []*genai.Part{{
-					Text: fmt.Sprintf("You must call the %s tool to return your response. Do not respond with plain text. If you encountered an error or cannot complete the task, call %s with an appropriate error or summary.", submitToolName, submitToolName),
+					Text: frameworktext.SubmitRedirect(submitToolName),
 				}},
 				operation:  "send_submit_redirect",
 				errContext: "failed to send submit_result redirect",

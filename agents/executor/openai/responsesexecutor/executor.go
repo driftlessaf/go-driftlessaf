@@ -24,6 +24,7 @@ import (
 	"chainguard.dev/driftlessaf/agents/executor/internal/telemetry"
 	"chainguard.dev/driftlessaf/agents/executor/retry"
 	"chainguard.dev/driftlessaf/agents/internal/calltiming"
+	"chainguard.dev/driftlessaf/agents/internal/frameworktext"
 	"chainguard.dev/driftlessaf/agents/metrics"
 	"chainguard.dev/driftlessaf/agents/model"
 	"chainguard.dev/driftlessaf/agents/promptbuilder"
@@ -459,7 +460,7 @@ func (e *executor[Request, Response]) runConversation(
 			}
 			params.Input.OfInputItemList = append(params.Input.OfInputItemList, result.outputs...)
 			if len(calls) == 0 {
-				params.Input.OfInputItemList = append(params.Input.OfInputItemList, responses.ResponseInputItemParamOfMessage("Continue using the available tools, then submit the complete result with the terminal tool.", "user"))
+				params.Input.OfInputItemList = append(params.Input.OfInputItemList, responses.ResponseInputItemParamOfMessage(frameworktext.ResponsesContinue, "user"))
 			}
 			return result.accepted, result.usable, nil
 		}()
@@ -504,7 +505,7 @@ func (e *executor[Request, Response]) definitions(tools map[string]toolcall.Tool
 		if name == e.submit.Definition.Name || name == "" || name != t.Def.Name || t.Handler == nil {
 			return nil, errors.New("responses tool has an invalid name, handler, or terminal-name collision")
 		}
-		properties := map[string]any{"reasoning": map[string]any{"type": "string", "description": "Why this tool is needed."}}
+		properties := map[string]any{"reasoning": map[string]any{"type": "string", "description": frameworktext.ResponsesToolReasoning}}
 		required := []string{"reasoning"}
 		for _, p := range t.Def.Parameters {
 			properties[p.Name] = toolcall.ParameterToMap(p)
@@ -626,7 +627,7 @@ func (e *executor[Request, Response]) dispatch(ctx context.Context, calls []resp
 				o.usable = true
 			} else {
 				trace.RejectedToolCall(c.CallID, c.Name, args, errors.New("unknown tool"))
-				o.output = map[string]any{"error": "unknown tool; use an advertised function"}
+				o.output = map[string]any{"error": frameworktext.ResponsesUnknownTool}
 			}
 		}
 	}); err != nil {
