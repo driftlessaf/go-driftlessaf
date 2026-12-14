@@ -10,20 +10,6 @@ import (
 	"testing"
 )
 
-// findingRefSliceEqual is a deep-equal helper for []FindingRef so the
-// sticky-findings tests can assert preservation across save paths.
-func findingRefSliceEqual(a, b []FindingRef) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
-}
-
 // TestTransitionToNoDiff_OrdersCommentBeforeSave locks in the load-bearing
 // invariant in transitionToNoDiff: UpsertBotComment must run before Save.
 //
@@ -44,13 +30,13 @@ func TestTransitionToNoDiff_OrdersCommentBeforeSave(t *testing.T) {
 	commentIdx := slices.Index(got, "comment")
 	saveIdx := slices.Index(got, "save")
 	if commentIdx < 0 {
-		t.Fatalf("expected a comment call, sequence was %v", got)
+		t.Fatalf("comment call index: got = %d (sequence %v), want = >= 0", commentIdx, got)
 	}
 	if saveIdx < 0 {
-		t.Fatalf("expected a save call, sequence was %v", got)
+		t.Fatalf("save call index: got = %d (sequence %v), want = >= 0", saveIdx, got)
 	}
 	if commentIdx >= saveIdx {
-		t.Errorf("UpsertBotComment must run BEFORE Save; sequence was %v", got)
+		t.Errorf("UpsertBotComment must run BEFORE Save: got comment index = %d, save index = %d (sequence %v), want comment < save", commentIdx, saveIdx, got)
 	}
 }
 
@@ -82,7 +68,7 @@ func TestStateManager_StickyFindings_SurviveTerminalSave(t *testing.T) {
 	var saved State
 	loadSavedState(t, f, &saved)
 	want := []FindingRef{{Kind: "ciCheck", Identifier: "job-7", Name: "Lint"}}
-	if got := saved.GetCurrentFindings(); !findingRefSliceEqual(got, want) {
+	if got := saved.GetCurrentFindings(); !slices.Equal(got, want) {
 		t.Errorf("findings dropped on terminal Save: got = %+v, want = %+v", got, want)
 	}
 	if got := saved.Status; got != StatusComplete {
@@ -112,7 +98,7 @@ func TestSavePendingChecksState_DoesNotClobberFindings(t *testing.T) {
 		t.Errorf("pending: got = %+v, want = %+v", got, wantPending)
 	}
 	wantFindings := []FindingRef{{Kind: "ciCheck", Identifier: "job-7", Name: "Lint"}}
-	if got := saved.GetCurrentFindings(); !findingRefSliceEqual(got, wantFindings) {
+	if got := saved.GetCurrentFindings(); !slices.Equal(got, wantFindings) {
 		t.Errorf("findings clobbered by savePendingChecksState: got = %+v, want = %+v", got, wantFindings)
 	}
 }
