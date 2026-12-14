@@ -1,0 +1,9 @@
+{
+  "content": [
+    {
+      "text": "You must call the submit_result tool to return your response. Do not respond with plain text. If you encountered an error or cannot complete the task, call submit_result with an appropriate error or summary.",
+      "type": "text"
+    }
+  ],
+  "role": "user"
+}

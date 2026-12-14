@@ -1,0 +1,9 @@
+{
+  "content": [
+    {
+      "text": "You have gathered enough evidence. Call the submit_result tool now to return your result based on what you have found so far.",
+      "type": "text"
+    }
+  ],
+  "role": "user"
+}

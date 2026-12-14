@@ -1,0 +1,9 @@
+{
+  "content": [
+    {
+      "text": "Your previous response was blocked by an automated safety classifier (category: cyber). Do not attempt to reproduce, quote, or explain whatever triggered it. Continue the task now by calling one of your available tools rather than replying with text.",
+      "type": "text"
+    }
+  ],
+  "role": "user"
+}

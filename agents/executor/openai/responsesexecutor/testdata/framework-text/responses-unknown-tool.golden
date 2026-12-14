@@ -1,0 +1,5 @@
+{
+  "call_id": "missing",
+  "output": "{\"error\":\"unknown tool; use an advertised function\"}",
+  "type": "function_call_output"
+}

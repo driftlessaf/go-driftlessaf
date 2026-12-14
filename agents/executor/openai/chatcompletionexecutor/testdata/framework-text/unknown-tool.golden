@@ -1,0 +1,5 @@
+{
+  "content": "{\"available_tools\":[\"lookup\",\"submit_result\"],\"error\":\"unknown tool: \\\"missing_tool\\\"\"}",
+  "role": "tool",
+  "tool_call_id": "call_missing"
+}

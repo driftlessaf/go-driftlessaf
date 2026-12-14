@@ -1,0 +1,9 @@
+{
+  "content": [
+    {
+      "text": "This conversation is close to the model's context limit and cannot grow much further. Call the submit_result tool now to return your result based on what you have found so far; if it is rejected, fix it with as few tool calls as possible.",
+      "type": "text"
+    }
+  ],
+  "role": "user"
+}

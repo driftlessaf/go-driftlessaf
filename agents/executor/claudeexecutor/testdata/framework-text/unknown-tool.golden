@@ -1,0 +1,10 @@
+{
+  "content": [
+    {
+      "text": "{\"available_tools\":[\"lookup\",\"submit_result\"],\"error\":\"unknown tool: \\\"missing_tool\\\"\"}",
+      "type": "text"
+    }
+  ],
+  "tool_use_id": "toolu_missing",
+  "type": "tool_result"
+}

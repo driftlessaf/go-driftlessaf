@@ -1,0 +1,8 @@
+{
+  "parts": [
+    {
+      "text": "Your response exceeded the maximum output token limit. Please provide a more concise response that focuses on the most critical information while still completing the task."
+    }
+  ],
+  "role": "user"
+}

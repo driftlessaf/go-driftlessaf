@@ -1,0 +1,9 @@
+{
+  "content": [
+    {
+      "text": "Your last message was text, which nothing reads. If it described work still to do, do that work now with tool calls. Call the submit_result tool only when the task is complete, or when you cannot complete it, with what you established and what blocked you.",
+      "type": "text"
+    }
+  ],
+  "role": "user"
+}

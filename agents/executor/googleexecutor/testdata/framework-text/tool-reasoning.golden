@@ -1,0 +1,4 @@
+{
+  "description": "Explain why you are making this tool call and what you hope to accomplish.",
+  "type": "string"
+}

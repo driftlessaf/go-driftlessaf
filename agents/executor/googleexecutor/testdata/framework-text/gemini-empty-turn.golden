@@ -1,0 +1,11 @@
+{
+  "parts": [
+    {
+      "text": "Review this synthetic changeset."
+    },
+    {
+      "text": "Your last response was empty. Please continue: either call one of the available functions or provide your answer as text."
+    }
+  ],
+  "role": "user"
+}

@@ -1,0 +1,9 @@
+{
+  "functionResponse": {
+    "id": "call_missing",
+    "name": "missing_tool",
+    "response": {
+      "error": "Unknown function: missing_tool"
+    }
+  }
+}

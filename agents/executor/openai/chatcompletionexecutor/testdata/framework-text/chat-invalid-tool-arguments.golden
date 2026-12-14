@@ -1,0 +1,4 @@
+{
+  "content": "One or more tool calls contained invalid JSON arguments, so no tools were executed. Try the complete tool-call turn again using JSON objects for the available tools: [lookup submit_result].",
+  "role": "user"
+}
