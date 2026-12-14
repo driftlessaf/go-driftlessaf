@@ -114,7 +114,7 @@ func TestWorkQueue(t *testing.T) {
 		return NewWorkQueue(client.Bucket(bucket), limit, WithTenant(tenant))
 	})
 
-	// A lease lasts three refresh intervals, rounded down to the second its
+	// A lease lasts three refresh intervals, rounded up to the second its
 	// expiration is written with. The heartbeat's retry pacing stays at its
 	// default, clamped to the refresh interval, so each refresh has time to
 	// reach the bucket.

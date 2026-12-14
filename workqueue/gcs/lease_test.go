@@ -231,6 +231,21 @@ func waitFor(t *testing.T, cond func() bool, msg string) {
 	t.Fatalf("timed out waiting for %s", msg)
 }
 
+// cancelledAt waits for the work under oip to be cancelled and returns when it
+// was, as the cancellation itself records it, not when a poll first saw it.
+func cancelledAt(t *testing.T, oip *inProgressKey) time.Time {
+	t.Helper()
+	at := make(chan time.Time, 1)
+	context.AfterFunc(oip.Context(), func() { at <- time.Now() })
+	select {
+	case got := <-at:
+		return got
+	case <-time.After(30 * time.Second):
+		t.Fatal("timed out waiting for the work to be cancelled")
+		return time.Time{}
+	}
+}
+
 // setLeaseIntervals shortens the heartbeat timers for a test and restores them
 // afterward. Tests using this must not run in parallel.
 func setLeaseIntervals(t *testing.T, refresh time.Duration) {
@@ -436,6 +451,352 @@ func TestHeartbeatGivesUpAtLeaseExpiry(t *testing.T) {
 
 	if got := len(f.recorded()); got < 2 {
 		t.Errorf("update attempts: got = %d, want >= 2 (transient errors retry before giving up)", got)
+	}
+}
+
+// TestHeartbeatPacesRetriesToTheRefreshInterval keeps heartbeatRetryInterval
+// at its 30s default under a short RefreshInterval and fails every renewal.
+// Retries are paced at a third of the refresh interval, so the heartbeat
+// tries several times before it gives up. Paced at the whole interval, it
+// would try twice.
+func TestHeartbeatPacesRetriesToTheRefreshInterval(t *testing.T) {
+	origRefresh, origRetry := RefreshInterval, heartbeatRetryInterval
+	RefreshInterval, heartbeatRetryInterval = 300*time.Millisecond, 30*time.Second
+	t.Cleanup(func() {
+		RefreshInterval, heartbeatRetryInterval = origRefresh, origRetry
+	})
+
+	key := fmt.Sprintf("test-%d", rand.Int64())
+	f := &fakeGCS{}
+	f.handler = func(gcsCall) (int, string) {
+		return http.StatusServiceUnavailable, errorJSON(http.StatusServiceUnavailable)
+	}
+	oip := newTestKey(t, newTestClient(t, f), key, rand.Int64N(1<<40)+1, 1)
+
+	startHeartbeatForTest(t, oip)
+
+	waitFor(t, func() bool {
+		return oip.Context().Err() != nil
+	}, "owner context cancellation")
+
+	if got := len(f.recorded()); got < 3 {
+		t.Errorf("renewal attempts before giving up: got = %d, want >= 3", got)
+	}
+}
+
+// TestHeartbeatClampsAnAttemptAtTheStopPoint hangs every renewal. With a 2s
+// refresh interval, retries are paced at 667ms and each attempt may run 2s:
+// attempts start at 2.0s and 4.7s, against a stop point at 5.0s and a lapse
+// at 6.0s. Clamped at the stop point, the work stops about 5.0s in, a second
+// before the lapse. Unclamped, the second attempt would run to 6.7s, past it.
+func TestHeartbeatClampsAnAttemptAtTheStopPoint(t *testing.T) {
+	origRefresh, origRetry := RefreshInterval, heartbeatRetryInterval
+	RefreshInterval, heartbeatRetryInterval = 2*time.Second, 30*time.Second
+	t.Cleanup(func() {
+		RefreshInterval, heartbeatRetryInterval = origRefresh, origRetry
+	})
+
+	f := &fakeGCS{}
+	f.handler = func(gcsCall) (int, string) {
+		time.Sleep(3 * time.Second)
+		return http.StatusServiceUnavailable, errorJSON(http.StatusServiceUnavailable)
+	}
+	oip := newTestKey(t, newTestClient(t, f), fmt.Sprintf("test-%d", rand.Int64()), rand.Int64N(1<<40)+1, 1)
+
+	// Without a stamped expiration the lease runs 3 refreshes from the start.
+	lapses := time.Now().Add(3 * RefreshInterval)
+	startHeartbeatForTest(t, oip)
+
+	if at := cancelledAt(t, oip); !at.Before(lapses) {
+		t.Errorf("work cancelled %v after the lease lapsed, want before it", at.Sub(lapses))
+	}
+}
+
+// TestHeartbeatGivesUpByTheStopPoint fails every renewal fast and checks the
+// work is cancelled by the stop point, half a refresh interval before the
+// lease lapses, not merely before the lapse. With a 2.4s interval the retries
+// land at about 2.4, 3.2, 4.0, 4.8 and 5.6s. The stop point is 6.0s and the
+// lapse 7.2s, so giving up at the lapse instead cancels at about 6.4s.
+func TestHeartbeatGivesUpByTheStopPoint(t *testing.T) {
+	origRefresh, origRetry := RefreshInterval, heartbeatRetryInterval
+	RefreshInterval, heartbeatRetryInterval = 2400*time.Millisecond, 800*time.Millisecond
+	t.Cleanup(func() {
+		RefreshInterval, heartbeatRetryInterval = origRefresh, origRetry
+	})
+
+	f := &fakeGCS{}
+	f.handler = func(gcsCall) (int, string) {
+		return http.StatusServiceUnavailable, errorJSON(http.StatusServiceUnavailable)
+	}
+	oip := newTestKey(t, newTestClient(t, f), fmt.Sprintf("test-%d", rand.Int64()), rand.Int64N(1<<40)+1, 1)
+
+	// Without a stamped expiration the lease runs 3 refreshes from the start.
+	stopBy := time.Now().Add(3*RefreshInterval - RefreshInterval/2)
+	startHeartbeatForTest(t, oip)
+
+	if at := cancelledAt(t, oip); !at.Before(stopBy) {
+		t.Errorf("work cancelled %v after the stop point, want before it", at.Sub(stopBy))
+	}
+}
+
+// slowCopyGCS answers a claim's copy after copyDelay, echoing the metadata
+// Start stamped the way GCS returns it, deletes at once, and hangs every
+// renewal past its attempt's deadline.
+func slowCopyGCS(copyDelay time.Duration) *fakeGCS {
+	f := &fakeGCS{}
+	f.handler = func(call gcsCall) (int, string) {
+		switch call.method {
+		case http.MethodPost:
+			time.Sleep(copyDelay)
+			var req struct {
+				Metadata map[string]string `json:"metadata"`
+			}
+			_ = json.Unmarshal([]byte(call.body), &req)
+			obj, _ := json.Marshal(map[string]any{
+				"kind":           "storage#object",
+				"bucket":         "test-bucket",
+				"name":           inProgressPrefix + "test-key",
+				"generation":     "2",
+				"metageneration": "1",
+				"metadata":       req.Metadata,
+			})
+			return http.StatusOK, `{"kind":"storage#rewriteResponse","done":true,"resource":` + string(obj) + `}`
+		case http.MethodDelete:
+			return http.StatusNoContent, ""
+		default:
+			time.Sleep(3 * time.Second)
+			return http.StatusServiceUnavailable, errorJSON(http.StatusServiceUnavailable)
+		}
+	}
+	return f
+}
+
+// claimAtASecond waits for the start of a wall-clock second, so a claim's
+// stamped lease rounds up to a known second.
+func claimAtASecond() {
+	for time.Now().Nanosecond() >= int(50*time.Millisecond) {
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// TestHeartbeatStopsWorkAfterASlowClaim claims a key whose copy takes 2.5
+// refresh intervals, then hangs every renewal. Start stamps the lease before
+// the copy, so with a 2s interval and the claim at the start of second S the
+// lease lapses at S+7, its stop point is S+6, and Start returns at about S+5.
+// The work must stop by the stop point. Renewing only a full interval after
+// Start returned, it would run until S+7, the lapse.
+func TestHeartbeatStopsWorkAfterASlowClaim(t *testing.T) {
+	origRefresh, origRetry := RefreshInterval, heartbeatRetryInterval
+	RefreshInterval, heartbeatRetryInterval = 2*time.Second, 30*time.Second
+	t.Cleanup(func() {
+		RefreshInterval, heartbeatRetryInterval = origRefresh, origRetry
+	})
+
+	f := slowCopyGCS(5 * RefreshInterval / 2)
+	qk := &queuedKey{
+		client: newTestClient(t, f),
+		attrs:  &keyAttrs{Name: queuedPrefix + "test-key"},
+	}
+	claimAtASecond()
+	owned, err := qk.Start(t.Context())
+	if err != nil {
+		t.Fatalf("Start() = %v", err)
+	}
+	oip := owned.(*inProgressKey)
+	t.Cleanup(func() {
+		oip.ownerCancel()
+		<-oip.heartbeatStopped
+	})
+
+	rewrite, ok := findCall(f.recorded(), http.MethodPost, "rewriteTo")
+	if !ok {
+		t.Fatal("no copy recorded")
+	}
+	lapses, err := time.Parse(time.RFC3339, rewriteMetadata(t, rewrite)[expirationMetadataKey])
+	if err != nil {
+		t.Fatalf("stamped expiry: %v", err)
+	}
+	stopBy := lapses.Add(-RefreshInterval / 2)
+
+	// Allow for scheduling, well short of the second a renewal an interval
+	// after Start returned adds.
+	if at := cancelledAt(t, oip); at.Sub(stopBy) > 600*time.Millisecond {
+		t.Errorf("work cancelled %v after the stop point (%v relative to the lapse), want by it", at.Sub(stopBy).Round(time.Millisecond), at.Sub(lapses).Round(time.Millisecond))
+	}
+}
+
+// TestStartRefusesAClaimPastItsStopPoint claims a key whose copy lands after
+// the stop point of the lease Start stamped: with a 1s interval and the claim
+// at the start of second S, the lease lapses at S+4 and its stop point is
+// S+3.5, and the copy lands at about S+3.8. Start must not return the key, as
+// its work would start on a lease others may already see as orphaned. It must
+// hand the key back to the queue with the attempt it counted refunded, so the
+// refusal never spends the key's last attempt.
+func TestStartRefusesAClaimPastItsStopPoint(t *testing.T) {
+	origRefresh := RefreshInterval
+	RefreshInterval = time.Second
+	t.Cleanup(func() { RefreshInterval = origRefresh })
+
+	const claimed = inProgressPrefix + "test-key"
+	f := &fakeGCS{}
+	f.handler = func(call gcsCall) (int, string) {
+		switch {
+		case call.method == http.MethodPost && strings.HasSuffix(call.path, "/o/"+claimed):
+			// The claim's copy lands late, echoing the metadata it stamped.
+			time.Sleep(3800 * time.Millisecond)
+			var req struct {
+				Metadata map[string]string `json:"metadata"`
+			}
+			_ = json.Unmarshal([]byte(call.body), &req)
+			obj, _ := json.Marshal(map[string]any{
+				"kind":           "storage#object",
+				"bucket":         "test-bucket",
+				"name":           claimed,
+				"generation":     "2",
+				"metageneration": "1",
+				"metadata":       req.Metadata,
+			})
+			return http.StatusOK, `{"kind":"storage#rewriteResponse","done":true,"resource":` + string(obj) + `}`
+		case call.method == http.MethodPost:
+			// The requeue's copy back to queued/.
+			return http.StatusOK, rewriteJSON(queuedPrefix+"test-key", 3)
+		case call.method == http.MethodGet:
+			return http.StatusOK, objectJSON(claimed, 2, 1)
+		case call.method == http.MethodDelete:
+			return http.StatusNoContent, ""
+		default:
+			return http.StatusInternalServerError, errorJSON(http.StatusInternalServerError)
+		}
+	}
+	qk := &queuedKey{
+		client: newTestClient(t, f),
+		attrs:  &keyAttrs{Name: queuedPrefix + "test-key"},
+	}
+	claimAtASecond()
+	owned, err := qk.Start(t.Context())
+	if err == nil {
+		oip := owned.(*inProgressKey)
+		oip.ownerCancel()
+		<-oip.heartbeatStopped
+		t.Fatal("Start() = a claimed key, want an error for a claim past its stop point")
+	}
+	if errors.Is(err, workqueue.ErrClaimLost) {
+		t.Errorf("Start() = %v, want an error other than a lost claim: no other dispatcher holds the key", err)
+	}
+
+	var requeue gcsCall
+	for _, c := range f.recorded() {
+		if c.method == http.MethodPost && strings.HasSuffix(c.path, "/o/"+queuedPrefix+"test-key") {
+			requeue = c
+		}
+	}
+	if requeue.method == "" {
+		t.Fatal("the refused key was not copied back to queued/")
+	}
+	if got := rewriteMetadata(t, requeue)[attemptsMetadataKey]; got != "0" {
+		t.Errorf("requeued attempts: got = %q, want = \"0\" (the refused claim's attempt refunded)", got)
+	}
+}
+
+// TestHeartbeatLandsASlowRenewal answers every renewal after 500ms, slower
+// than a third of the 1.2s refresh interval. Retries are paced at a third,
+// but each attempt keeps a full interval, so the renewals land and the work
+// keeps running.
+func TestHeartbeatLandsASlowRenewal(t *testing.T) {
+	origRefresh, origRetry := RefreshInterval, heartbeatRetryInterval
+	RefreshInterval, heartbeatRetryInterval = 1200*time.Millisecond, 30*time.Second
+	t.Cleanup(func() {
+		RefreshInterval, heartbeatRetryInterval = origRefresh, origRetry
+	})
+
+	key := fmt.Sprintf("test-%d", rand.Int64())
+	gen := rand.Int64N(1<<40) + 1
+	f := &fakeGCS{}
+	f.handler = func(call gcsCall) (int, string) {
+		time.Sleep(500 * time.Millisecond)
+		mg, _ := strconv.ParseInt(call.query.Get("ifMetagenerationMatch"), 10, 64)
+		return http.StatusOK, objectJSON(inProgressPrefix+key, gen, mg+1)
+	}
+	oip := newTestKey(t, newTestClient(t, f), key, gen, 1)
+
+	startHeartbeatForTest(t, oip)
+
+	// Past the stop point of the first lease (3.0s).
+	time.Sleep(4 * time.Second)
+	if err := oip.Context().Err(); err != nil {
+		t.Errorf("owner context: got = %v, want = nil (slow renewals that land must not cancel)", err)
+	}
+}
+
+// TestRefreshLeaseReturnsTheStoredExpiry checks that a renewal returns the
+// expiry it wrote, to the second the metadata keeps, so the owner's stop
+// point and other consumers' orphan check use the same instant.
+func TestRefreshLeaseReturnsTheStoredExpiry(t *testing.T) {
+	key := fmt.Sprintf("test-%d", rand.Int64())
+	gen := rand.Int64N(1<<40) + 1
+	f := &fakeGCS{}
+	f.handler = func(call gcsCall) (int, string) {
+		mg, _ := strconv.ParseInt(call.query.Get("ifMetagenerationMatch"), 10, 64)
+		return http.StatusOK, objectJSON(inProgressPrefix+key, gen, mg+1)
+	}
+	oip := newTestKey(t, newTestClient(t, f), key, gen, 1)
+
+	got, ok := oip.refreshLease(t.Context(), time.Now().Add(time.Hour))
+	if !ok {
+		t.Fatal("refreshLease: got = not renewed, want renewed")
+	}
+	patch, found := findCall(f.recorded(), http.MethodPatch, "")
+	if !found {
+		t.Fatal("no renewal recorded")
+	}
+	stored, err := time.Parse(time.RFC3339, rewriteMetadata(t, patch)[expirationMetadataKey])
+	if err != nil {
+		t.Fatalf("stored expiry: %v", err)
+	}
+	if !got.Equal(stored) {
+		t.Errorf("returned expiry: got = %s, want = the stored %s", got.Format(time.RFC3339Nano), stored.Format(time.RFC3339Nano))
+	}
+	if min := time.Now().Add(3 * RefreshInterval); got.Before(min.Add(-time.Second)) {
+		t.Errorf("returned expiry %s is shorter than three refresh intervals", got)
+	}
+}
+
+// TestHeartbeatStopsWorkBeforeLeaseLapses fails the first renewal quickly and
+// hangs every later one, as a partitioned pod sees it. The work must be
+// cancelled before the lease lapses, when others may claim the key: an attempt
+// that started before then must not carry it past. With a 2s refresh interval
+// the work stops by the stop point at 5.0s, a second before the lapse at 6.0s.
+func TestHeartbeatStopsWorkBeforeLeaseLapses(t *testing.T) {
+	origRefresh, origRetry := RefreshInterval, heartbeatRetryInterval
+	RefreshInterval, heartbeatRetryInterval = 2*time.Second, 200*time.Millisecond
+	t.Cleanup(func() {
+		RefreshInterval, heartbeatRetryInterval = origRefresh, origRetry
+	})
+
+	key := fmt.Sprintf("test-%d", rand.Int64())
+	var mu sync.Mutex
+	calls := 0
+	f := &fakeGCS{}
+	f.handler = func(gcsCall) (int, string) {
+		mu.Lock()
+		calls++
+		n := calls
+		mu.Unlock()
+		if n == 1 {
+			time.Sleep(80 * time.Millisecond)
+		} else {
+			time.Sleep(time.Second)
+		}
+		return http.StatusServiceUnavailable, errorJSON(http.StatusServiceUnavailable)
+	}
+	oip := newTestKey(t, newTestClient(t, f), key, rand.Int64N(1<<40)+1, 1)
+
+	// Without a stamped expiration the lease runs 3 refreshes from the start.
+	lapses := time.Now().Add(3 * RefreshInterval)
+	startHeartbeatForTest(t, oip)
+
+	if at := cancelledAt(t, oip); !at.Before(lapses) {
+		t.Errorf("work cancelled %v after the lease lapsed, want before it", at.Sub(lapses))
 	}
 }
 
@@ -1161,6 +1522,41 @@ func copyAndDeleteHandler(dst string, gen int64) func(call gcsCall) (int, string
 		default:
 			return 500, errorJSON(500)
 		}
+	}
+}
+
+// TestStartStampsAWholeLease checks that a claim's first lease is rounded up
+// to the second the metadata stores, as renewals are, so it is never shorter
+// than three refresh intervals. Rounded down, a short interval's first stop
+// point could land before the first renewal.
+func TestStartStampsAWholeLease(t *testing.T) {
+	f := &fakeGCS{handler: copyAndDeleteHandler("in-progress/test-key", 2)}
+	qk := &queuedKey{
+		client: newTestClient(t, f),
+		attrs:  &keyAttrs{Name: queuedPrefix + "test-key"},
+	}
+	before := time.Now()
+	owned, err := qk.Start(t.Context())
+	if err != nil {
+		t.Fatalf("Start() = %v", err)
+	}
+	// Stop the claim's heartbeat, which reads RefreshInterval, before a later
+	// test changes it.
+	oip := owned.(*inProgressKey)
+	t.Cleanup(func() {
+		oip.ownerCancel()
+		<-oip.heartbeatStopped
+	})
+	rewrite, ok := findCall(f.recorded(), "POST", "rewriteTo")
+	if !ok {
+		t.Fatal("no rewrite call recorded")
+	}
+	stamped, err := time.Parse(time.RFC3339, rewriteMetadata(t, rewrite)[expirationMetadataKey])
+	if err != nil {
+		t.Fatalf("stamped expiry: %v", err)
+	}
+	if min := before.Add(3 * RefreshInterval); stamped.Before(min) {
+		t.Errorf("stamped expiry %s is shorter than three refresh intervals from the claim (%s)", stamped.Format(time.RFC3339Nano), min.Format(time.RFC3339Nano))
 	}
 }
 

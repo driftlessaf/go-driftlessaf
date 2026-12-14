@@ -141,8 +141,8 @@ func (w *wq) Identity() string {
 var RefreshInterval = 5 * time.Minute
 
 // heartbeatRetryInterval is the period on which the lease heartbeat retries
-// after a transient storage error, until the lease would expire. It is a
-// variable so tests can shorten it.
+// after a transient storage error, until half a refresh interval before the
+// lease lapses (see refreshLease). It is a variable so tests can shorten it.
 var heartbeatRetryInterval = 30 * time.Second
 
 // TrackWorkAttemptMinThreshold was the threshold for the removed per-task
@@ -1279,8 +1279,6 @@ func (o *inProgressKey) startHeartbeat(ctx context.Context) {
 
 	go func() {
 		defer close(o.heartbeatStopped)
-		ticker := time.NewTicker(RefreshInterval)
-		defer ticker.Stop()
 		defer cancel()
 
 		// Start stamped the object with a lease that expires 3x the refresh
@@ -1292,33 +1290,61 @@ func (o *inProgressKey) startHeartbeat(ctx context.Context) {
 			expiry = exp
 		}
 
+		timer := time.NewTimer(nextRenewal(expiry))
+		defer timer.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
 
-			case <-ticker.C:
+			case <-timer.C:
 				newExpiry, ok := o.refreshLease(ctx, expiry)
 				if !ok {
 					return
 				}
 				expiry = newExpiry
+				timer.Reset(nextRenewal(expiry))
 			}
 		}
 	}()
 }
 
+// nextRenewal is how long the heartbeat waits before renewing a lease that
+// lapses at expiry: a refresh interval, or less once under two intervals of
+// the lease are left. A claim slow enough to eat into its lease is renewed at
+// once, rather than an interval later when it may be past the stop point.
+func nextRenewal(expiry time.Time) time.Duration {
+	return min(RefreshInterval, time.Until(expiry.Add(-2*RefreshInterval)))
+}
+
+// leaseExpiry rounds t up to the whole second the expiration metadata stores,
+// so the owner's stop point derives from the same instant other consumers
+// read, and a lease is never shorter than it was asked to be.
+func leaseExpiry(t time.Time) time.Time {
+	if r := t.Truncate(time.Second); !r.Equal(t) {
+		return r.Add(time.Second)
+	}
+	return t
+}
+
 // refreshLease extends the lease on the in-progress object, retrying transient
-// errors until the current lease expires. It returns the new expiration and
-// whether ownership is retained; on a definitive loss of ownership (the object
-// was replaced or deleted out from under us) or once the lease can no longer
-// be extended before it lapses, it returns false so the caller cancels the
-// in-progress work.
+// errors until half a refresh interval before the current lease lapses. It
+// returns the new expiration and whether ownership is retained. On a
+// definitive loss of ownership (the object was replaced or deleted out from
+// under us), or once the lease can no longer be extended by that point, it
+// returns false so the caller cancels the in-progress work before another
+// consumer may claim the key.
 func (o *inProgressKey) refreshLease(ctx context.Context, expiry time.Time) (time.Time, bool) {
-	// Clamp the retry pacing to the refresh interval so that shortening
-	// RefreshInterval (a public knob) cannot leave the lease with no retry
-	// budget before it lapses.
-	retryInterval := min(heartbeatRetryInterval, RefreshInterval)
+	// Others may claim the key once the lease lapses, so the work must have
+	// stopped by then: give up half a refresh interval earlier, to leave it
+	// time to wind down, and never let an attempt run past that point.
+	stopBy := expiry.Add(-RefreshInterval / 2)
+	// Pace retries at a third of the refresh interval at most, so that
+	// shortening RefreshInterval (a public knob) still leaves several retries
+	// before stopBy. Each attempt keeps the longer timeout it always had, so
+	// a slow but working storage response still lands.
+	retryInterval := min(heartbeatRetryInterval, RefreshInterval/3)
+	attemptTimeout := min(heartbeatRetryInterval, RefreshInterval)
 
 	for {
 		// A canceled owner (cleanup underway) must not contend for the write
@@ -1327,15 +1353,19 @@ func (o *inProgressKey) refreshLease(ctx context.Context, expiry time.Time) (tim
 			return time.Time{}, false
 		}
 
-		newExpiry := time.Now().UTC().Add(3 * RefreshInterval)
+		newExpiry := leaseExpiry(time.Now().UTC().Add(3 * RefreshInterval))
 
 		// The function invocation is to scope the defers, and the lock is
 		// released between retries so cleanup paths are not blocked while
 		// we wait out a transient storage error. The per-attempt timeout
 		// bounds the storage client's internal retrying so that a persistent
-		// outage cannot pin a single attempt past the lease expiry.
+		// outage cannot pin a single attempt past stopBy.
 		err := func() error {
-			uctx, ucancel := context.WithTimeout(ctx, retryInterval)
+			deadline := time.Now().Add(attemptTimeout)
+			if stopBy.Before(deadline) {
+				deadline = stopBy
+			}
+			uctx, ucancel := context.WithDeadline(ctx, deadline)
 			defer ucancel()
 
 			o.rw.Lock()
@@ -1381,10 +1411,9 @@ func (o *inProgressKey) refreshLease(ctx context.Context, expiry time.Time) (tim
 
 		// A transient error (rate limiting, server error, network blip) does
 		// not mean we lost ownership: the object still carries our lease. Keep
-		// retrying until the lease would lapse and others may treat the key as
-		// orphaned; only then give up.
-		if !time.Now().UTC().Add(retryInterval).Before(expiry) {
-			clog.ErrorContextf(ctx, "refreshLease: failed to update expiration for %q before lease expiry, terminating in-progress work: %v", o.Name(), err)
+		// retrying until stopBy, and only then give up.
+		if !time.Now().Add(retryInterval).Before(stopBy) {
+			clog.ErrorContextf(ctx, "refreshLease: failed to update expiration for %q in time, terminating in-progress work at least half a refresh interval before the lease lapses: %v", o.Name(), err)
 			return time.Time{}, false
 		}
 		clog.WarnContextf(ctx, "refreshLease: failed to update expiration for %q (will retry): %v", o.Name(), err)
@@ -1511,7 +1540,8 @@ func (q *queuedKey) Start(ctx context.Context) (workqueue.OwnedInProgressKey, er
 		copier.Metadata = make(map[string]string, 2)
 	}
 	// Set the expiration metadata to 3x the refresh interval.
-	copier.Metadata[expirationMetadataKey] = time.Now().UTC().Add(3 * RefreshInterval).Format(time.RFC3339)
+	expiry := leaseExpiry(time.Now().UTC().Add(3 * RefreshInterval))
+	copier.Metadata[expirationMetadataKey] = expiry.Format(time.RFC3339)
 	// Record who claimed the key so observers of the queue can attribute
 	// in-progress work (e.g. per-region accounting). Delete before setting so
 	// an owner recorded by a previous attempt never survives a claim by a
@@ -1574,6 +1604,19 @@ func (q *queuedKey) Start(ctx context.Context) (workqueue.OwnedInProgressKey, er
 		attrs:     newKeyAttrs(attrs),
 		priority:  q.priority,
 		queueName: q.queueName,
+	}
+
+	// A claim that landed past its lease's stop point can't be held: the
+	// heartbeat would cancel the work at once, and other consumers may
+	// already see the key as orphaned. Hand the key back with the attempt
+	// this claim counted refunded, so a refusal never spends its retry
+	// budget. If that fails too, the orphan sweep requeues it.
+	if stopBy := expiry.Add(-RefreshInterval / 2); !time.Now().Before(stopBy) {
+		clog.WarnContextf(ctx, "Start: claim of key %q landed %v after its lease's stop point, requeueing it", key, time.Since(stopBy).Round(time.Millisecond))
+		if err := oip.RequeueWithOptions(ctx, workqueue.Options{Priority: q.priority, RefundAttempt: true}); err != nil {
+			clog.WarnContextf(ctx, "Start: requeueing key %q after a late claim failed, leaving it to the orphan sweep: %v", key, err)
+		}
+		return nil, fmt.Errorf("claim of key %q landed after its lease's stop point", key)
 	}
 
 	// start a process to heartbeat things, and set up a context that we can
