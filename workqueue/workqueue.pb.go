@@ -538,10 +538,13 @@ type EnqueueItem struct {
 	//	*EnqueueItem_DelaySeconds
 	//	*EnqueueItem_NotBefore
 	When isEnqueueItem_When `protobuf_oneof:"when"`
-	// Marks not_before as a floor that a later enqueue without one can't pull
-	// earlier, and that replaces a queued not-before without a floor. A floor
-	// is clamped to workqueue.MaximumRequeueFloor (an hour by default) from
-	// now, as a floored requeue is.
+	// Marks the item's not-before as a floor, however it is given: by
+	// not_before or by delay_seconds, as a reconciler's requeue_floor works
+	// with requeue_after_seconds. With neither set, the floor is now, which has
+	// no effect. A floor can't be pulled earlier by a later enqueue without
+	// one, and it replaces a queued not-before without a floor. A floor is
+	// clamped to workqueue.MaximumRequeueFloor (an hour by default) from now,
+	// as a floored requeue is.
 	NotBeforeFloor bool `protobuf:"varint,5,opt,name=not_before_floor,json=notBeforeFloor,proto3" json:"not_before_floor,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache

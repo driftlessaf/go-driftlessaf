@@ -25,6 +25,56 @@ type Client interface {
 }
 
 func NewWorkqueueClient(ctx context.Context, endpoint string, addlOpts ...grpc.DialOption) (Client, error) {
+	conn, err := dial(ctx, "NewWorkqueueClient", endpoint, addlOpts...)
+	if err != nil {
+		return nil, err
+	}
+
+	return &clients{
+		WorkqueueServiceClient: NewWorkqueueServiceClient(conn),
+		conn:                   conn,
+	}, nil
+}
+
+// QueueClient calls a queue receiver's QueueService and its WorkqueueService
+// over one connection.
+type QueueClient interface {
+	QueueServiceClient
+	WorkqueueServiceClient
+
+	Close() error
+}
+
+// NewQueueClient connects to the queue receiver at endpoint, as
+// NewWorkqueueClient does, and returns a client of both of its services.
+func NewQueueClient(ctx context.Context, endpoint string, addlOpts ...grpc.DialOption) (QueueClient, error) {
+	conn, err := dial(ctx, "NewQueueClient", endpoint, addlOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return queueClientFor(conn), nil
+}
+
+// queueClientFor returns a QueueClient that calls both services on conn and
+// closes conn.
+func queueClientFor(conn *grpc.ClientConn) QueueClient {
+	return &queueClients{
+		QueueServiceClient:     NewQueueServiceClient(conn),
+		WorkqueueServiceClient: NewWorkqueueServiceClient(conn),
+		conn:                   conn,
+	}
+}
+
+// dial connects to the gRPC server at endpoint, a URL, with addlOpts applied
+// last. caller names the constructor in the error for a failed connection.
+func dial(ctx context.Context, caller, endpoint string, addlOpts ...grpc.DialOption) (*grpc.ClientConn, error) {
+	return dialWith(ctx, caller, endpoint, func(ctx context.Context, audience string) (oauth2.TokenSource, error) {
+		return idtoken.NewTokenSource(ctx, audience)
+	}, addlOpts...)
+}
+
+// dialWith is dial with the source of ID tokens for an https endpoint.
+func dialWith(ctx context.Context, caller, endpoint string, newTokenSource func(context.Context, string) (oauth2.TokenSource, error), addlOpts ...grpc.DialOption) (*grpc.ClientConn, error) {
 	apiURI, err := url.Parse(endpoint)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse service address, must be a url: %w", err)
@@ -36,7 +86,7 @@ func NewWorkqueueClient(ctx context.Context, endpoint string, addlOpts ...grpc.D
 	// If the endpoint is TLS terminated (not on K8s), then we are running on
 	// Cloud Run and we should authenticate with an ID token.
 	if strings.HasPrefix(endpoint, "https://") {
-		ts, err := idtoken.NewTokenSource(ctx, endpoint)
+		ts, err := newTokenSource(ctx, endpoint)
 		if err != nil {
 			return nil, fmt.Errorf("google identity token source: %w", err)
 		}
@@ -49,13 +99,9 @@ func NewWorkqueueClient(ctx context.Context, endpoint string, addlOpts ...grpc.D
 
 	conn, err := grpc.NewClient(target, opts...)
 	if err != nil {
-		return nil, fmt.Errorf("NewWorkqueueClient: failed to connect to the server: %w", err)
+		return nil, fmt.Errorf("%s: failed to connect to the server: %w", caller, err)
 	}
-
-	return &clients{
-		WorkqueueServiceClient: NewWorkqueueServiceClient(conn),
-		conn:                   conn,
-	}, nil
+	return conn, nil
 }
 
 // keepaliveOptions returns the keepalive dial options for a target with the
@@ -82,5 +128,17 @@ type clients struct {
 
 // Close implements Client
 func (c *clients) Close() error {
+	return c.conn.Close()
+}
+
+type queueClients struct {
+	QueueServiceClient
+	WorkqueueServiceClient
+
+	conn *grpc.ClientConn
+}
+
+// Close implements QueueClient.
+func (c *queueClients) Close() error {
 	return c.conn.Close()
 }

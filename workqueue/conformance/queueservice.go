@@ -79,6 +79,39 @@ func TestQueueService(t *testing.T, ctor func(*testing.T) QueueServiceFixture) {
 		}
 	})
 
+	t.Run("a floor given as a delay isn't pulled earlier", func(t *testing.T) {
+		f := ctor(t)
+		before := time.Now()
+		f.enqueue(t, []workqueue.EnqueueResponse_Result{workqueue.EnqueueResponse_QUEUED},
+			&workqueue.EnqueueItem{Key: "k", When: &workqueue.EnqueueItem_DelaySeconds{DelaySeconds: 2400}, NotBeforeFloor: true})
+		f.enqueue(t, []workqueue.EnqueueResponse_Result{workqueue.EnqueueResponse_MERGED},
+			&workqueue.EnqueueItem{Key: "k"})
+		if got, want := f.getKey(t, "k").GetNotBeforeTime(), before.Add(2400*time.Second).Unix(); got < want {
+			t.Errorf("not_before_time: got = %d, want at least %d", got, want)
+		}
+	})
+
+	t.Run("of two floors the later one wins", func(t *testing.T) {
+		f := ctor(t)
+		earlier := time.Now().Add(20 * time.Minute).Truncate(time.Second)
+		later := time.Now().Add(40 * time.Minute).Truncate(time.Second)
+		for _, tc := range []struct {
+			key           string
+			first, second time.Time
+		}{
+			{key: "rising", first: earlier, second: later},
+			{key: "falling", first: later, second: earlier},
+		} {
+			f.enqueue(t, []workqueue.EnqueueResponse_Result{workqueue.EnqueueResponse_QUEUED},
+				&workqueue.EnqueueItem{Key: tc.key, When: &workqueue.EnqueueItem_NotBefore{NotBefore: timestamppb.New(tc.first)}, NotBeforeFloor: true})
+			f.enqueue(t, []workqueue.EnqueueResponse_Result{workqueue.EnqueueResponse_MERGED},
+				&workqueue.EnqueueItem{Key: tc.key, When: &workqueue.EnqueueItem_NotBefore{NotBefore: timestamppb.New(tc.second)}, NotBeforeFloor: true})
+			if got := f.getKey(t, tc.key).GetNotBeforeTime(); got != later.Unix() {
+				t.Errorf("%s not_before_time: got = %d, want = %d", tc.key, got, later.Unix())
+			}
+		}
+	})
+
 	t.Run("a far floor is clamped", func(t *testing.T) {
 		f := ctor(t)
 		far := time.Now().Add(48 * time.Hour)
@@ -200,6 +233,13 @@ func TestQueueService(t *testing.T, ctor func(*testing.T) QueueServiceFixture) {
 			name: "another queue",
 			call: func() error {
 				_, err := f.Client.Enqueue(t.Context(), &workqueue.EnqueueRequest{Queue: f.Queue + "-other", Items: []*workqueue.EnqueueItem{{Key: "k"}}})
+				return err
+			},
+			want: codes.NotFound,
+		}, {
+			name: "listing another queue",
+			call: func() error {
+				_, err := f.Client.ListKeys(t.Context(), &workqueue.ListKeysRequest{Queue: f.Queue + "-other"})
 				return err
 			},
 			want: codes.NotFound,
