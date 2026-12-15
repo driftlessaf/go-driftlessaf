@@ -53,6 +53,14 @@ type Resource struct {
 	// Path is the file or directory path.
 	// Only set for ResourceTypePath.
 	Path string
+
+	// Installation is the App installation the key's events were delivered
+	// to, as an InstallationKey names it, when the reconciler is built
+	// WithReconcilerInstallationKeys; URL is then the key without it. It is
+	// zero when the key names none, as one from a resync does. It is a hint:
+	// an owner that reinstalled the App since has a new installation, so
+	// never mint a token from it.
+	Installation Installation
 }
 
 // ResourceType represents the type of GitHub resource.
@@ -121,7 +129,23 @@ type Reconciler struct {
 	// ownerFilter, when set, decides before any GitHub call whether a
 	// resource's owner is handled at all.
 	ownerFilter OwnerFilter
+
+	// resourceFilter, when set, decides after ownerFilter and before any
+	// GitHub call whether a resource is handled at all.
+	resourceFilter ResourceFilter
+
+	// installationKeys is WithReconcilerInstallationKeys.
+	installationKeys bool
 }
+
+// ResourceFilter reports whether the reconciler handles res. It runs after
+// any OwnerFilter, with the same contract: before a GitHub client is
+// fetched, false drops the key as successfully processed, and an error
+// fails the attempt so the key is retried. Unlike an OwnerFilter it sees the
+// whole resource, including the Installation the key was queued with, so a
+// filter can decide an owner from it without an installation lookup.
+// res.Owner is as the key spells it; GitHub logins are case-insensitive.
+type ResourceFilter func(ctx context.Context, res *Resource) (bool, error)
 
 // OwnerFilter reports whether the reconciler handles resources owned by
 // owner. It runs after the key is parsed and before a GitHub client is
@@ -163,6 +187,29 @@ func WithReconcilerOwnerFilter(f OwnerFilter) Option {
 	}
 }
 
+// WithReconcilerResourceFilter sets a filter that runs before any GitHub
+// call; see ResourceFilter. Main-based reconcilers use WithResourceFilter.
+func WithReconcilerResourceFilter(f ResourceFilter) Option {
+	return func(r *Reconciler) {
+		r.resourceFilter = f
+	}
+}
+
+// WithReconcilerInstallationKeys reads the installation an InstallationKey
+// names into Resource.Installation, leaving Resource.URL the key without it,
+// and names the same installation in each key a reconcile asks to queue
+// (workqueue.QueueKeys) that names none and has the same owner, so a
+// reconcile requeueing its own resource keeps the key it was queued under.
+// Main-based reconcilers use WithInstallationKeys.
+//
+// Without it a key's fragment is left in Resource.URL, and the queued keys
+// are passed on as they are.
+func WithReconcilerInstallationKeys() Option {
+	return func(r *Reconciler) {
+		r.installationKeys = true
+	}
+}
+
 // NewReconciler creates a new Reconciler with the given options.
 func NewReconciler(cc *ClientCache, opts ...Option) *Reconciler {
 	r := &Reconciler{
@@ -179,7 +226,11 @@ func NewReconciler(cc *ClientCache, opts ...Option) *Reconciler {
 // Reconcile processes the given resource URL.
 func (r *Reconciler) Reconcile(ctx context.Context, url string) error {
 	// Parse the URL to extract resource information
-	resource, err := ParseURL(url)
+	key, inst := url, Installation{}
+	if r.installationKeys {
+		key, inst, _ = SplitInstallationKey(url)
+	}
+	resource, err := ParseURL(key)
 	if err != nil {
 		// Parsing is deterministic, so a retry fails the same way and only
 		// ends in the dead-letter queue. A bot rolled back from another
@@ -188,7 +239,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, url string) error {
 		mUnparseableKeys.Inc()
 		return workqueue.NonRetriableError(fmt.Errorf("parsing URL: %w", err), "not a GitHub resource URL")
 	}
+	resource.Installation = inst
+	return r.reconcile(ctx, resource)
+}
 
+// reconcile processes resource, a parsed key.
+func (r *Reconciler) reconcile(ctx context.Context, resource *Resource) error {
 	if r.ownerFilter != nil {
 		ok, err := r.ownerFilter(ctx, strings.ToLower(resource.Owner))
 		if err != nil {
@@ -196,6 +252,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, url string) error {
 		}
 		if !ok {
 			clog.DebugContext(ctx, "Owner filtered out; dropping", "owner", resource.Owner)
+			return nil
+		}
+	}
+	if r.resourceFilter != nil {
+		ok, err := r.resourceFilter(ctx, resource)
+		if err != nil {
+			return fmt.Errorf("filtering %s: %w", resource.URL, err)
+		}
+		if !ok {
+			clog.DebugContext(ctx, "Resource filtered out; dropping", "owner", resource.Owner)
 			return nil
 		}
 	}
@@ -323,6 +389,29 @@ func Reschedules(err error) bool {
 	return len(workqueue.GetQueueKeys(err)) > 0
 }
 
+// queuedKey is the key to queue for queued, a key the reconcile of key asked
+// to queue: with WithReconcilerInstallationKeys, queued naming the
+// installation key names when it names none and has key's owner, and
+// queued unchanged otherwise.
+func (r *Reconciler) queuedKey(key, queued string) string {
+	if !r.installationKeys {
+		return queued
+	}
+	_, inst, ok := SplitInstallationKey(key)
+	if !ok {
+		return queued
+	}
+	from, err := ParseURL(key)
+	if err != nil {
+		return queued
+	}
+	to, err := ParseURL(queued)
+	if err != nil || !strings.EqualFold(from.Owner, to.Owner) {
+		return queued
+	}
+	return InstallationKey(queued, inst)
+}
+
 // Process implements the WorkqueueService.Process RPC.
 func (r *Reconciler) Process(ctx context.Context, req *workqueue.ProcessRequest) (*workqueue.ProcessResponse, error) {
 	clog.InfoContextf(ctx, "Processing GitHub resource: %s (priority: %d)", req.Key, req.Priority)
@@ -332,7 +421,6 @@ func (r *Reconciler) Process(ctx context.Context, req *workqueue.ProcessRequest)
 	if req.GetAttempts() > 0 {
 		ctx = workqueue.WithAttempt(ctx, workqueue.Attempt{Number: int(req.GetAttempts()), Max: int(req.GetMaxAttempts())})
 	}
-
 	// Call the reconciler
 	err := r.Reconcile(ctx, req.Key)
 	if err != nil {
@@ -353,7 +441,7 @@ func (r *Reconciler) Process(ctx context.Context, req *workqueue.ProcessRequest)
 			}
 			for _, qk := range queueKeys {
 				resp.QueueKeys = append(resp.QueueKeys, &workqueue.QueueKeyRequest{
-					Key:          qk.Key,
+					Key:          r.queuedKey(req.Key, qk.Key),
 					Priority:     qk.Priority,
 					DelaySeconds: qk.DelaySeconds,
 				})

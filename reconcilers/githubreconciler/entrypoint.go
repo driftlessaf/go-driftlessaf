@@ -191,6 +191,23 @@ func WithOwnerFilter(f OwnerFilter) MainOption {
 	return withReconcilerOptions(WithReconcilerOwnerFilter(f))
 }
 
+// WithResourceFilter drops keys whose resource f rejects before any GitHub
+// call is made for them; see ResourceFilter. It applies where WithOwnerFilter
+// does, after any owner filter.
+func WithResourceFilter(f ResourceFilter) MainOption {
+	return withReconcilerOptions(WithReconcilerResourceFilter(f))
+}
+
+// WithInstallationKeys reads the installation an InstallationKey names into
+// Resource.Installation; see WithReconcilerInstallationKeys. Only a
+// reconciler whose producers send InstallationKeys needs it.
+//
+// It applies where WithOwnerFilter does. CLIMain parses its keys with
+// ParseURL and ignores it, so a resource there has no Installation.
+func WithInstallationKeys() MainOption {
+	return withReconcilerOptions(WithReconcilerInstallationKeys())
+}
+
 // WithMiddleware appends middleware layers applied to the ReconcilerFunc before
 // it is invoked. The first argument is outermost: WithMiddleware(A, B) produces
 // A(B(rec)), matching gRPC interceptor ordering.

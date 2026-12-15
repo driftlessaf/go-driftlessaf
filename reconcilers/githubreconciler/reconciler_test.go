@@ -492,6 +492,174 @@ func TestReconciler_Process_Attempt(t *testing.T) {
 	}
 }
 
+// TestReconciler_Process_Installation proves a reconciler built
+// WithReconcilerInstallationKeys hands the installation a key names to the
+// resource filter, which runs before any GitHub call, and to the reconcile
+// function, with the URL the key without it; and that one without the
+// option leaves the key whole and names no installation.
+func TestReconciler_Process_Installation(t *testing.T) {
+	const plain = "https://github.com/owner/repo/issues/123"
+	key := InstallationKey(plain, Installation{AppID: 12, ID: 34})
+	for _, tc := range []struct {
+		name     string
+		opts     []Option
+		wantURL  string
+		wantInst Installation
+	}{
+		{name: "installation keys", opts: []Option{WithReconcilerInstallationKeys()}, wantURL: plain, wantInst: Installation{AppID: 12, ID: 34}},
+		{name: "default", wantURL: key},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var filtered, reconciled Resource
+			r := NewReconciler(NewClientCache(mockTokenSourceFunc), append(tc.opts,
+				WithReconcilerResourceFilter(func(_ context.Context, res *Resource) (bool, error) {
+					filtered = *res
+					return true, nil
+				}),
+				WithReconciler(func(_ context.Context, res *Resource, _ *github.Client) error {
+					reconciled = *res
+					return nil
+				}))...)
+			if _, err := r.Process(t.Context(), &workqueue.ProcessRequest{Key: key}); err != nil {
+				t.Fatalf("Process: got err = %v, want nil", err)
+			}
+			for _, got := range []Resource{filtered, reconciled} {
+				if got.URL != tc.wantURL || got.Installation != tc.wantInst {
+					t.Errorf("resource: got URL = %q, installation = %+v, want %q, %+v", got.URL, got.Installation, tc.wantURL, tc.wantInst)
+				}
+			}
+		})
+	}
+}
+
+// TestReconciler_Process_QueuedKeysKeepInstallation proves a reconciler
+// built WithReconcilerInstallationKeys names its key's installation in the
+// keys a reconcile queues for the same owner, and only those.
+func TestReconciler_Process_QueuedKeysKeepInstallation(t *testing.T) {
+	inst := Installation{AppID: 12, ID: 34}
+	queued := []string{
+		"https://github.com/owner/repo/issues/123",
+		"https://github.com/OWNER/other/pull/9?rerun=abc",
+		"https://github.com/someone-else/repo/issues/1",
+		InstallationKey("https://github.com/owner/repo/pull/2", Installation{AppID: 12, ID: 99}),
+		"not a url",
+	}
+	reconcile := WithReconciler(func(context.Context, *Resource, *github.Client) error {
+		keys := make([]workqueue.QueueKey, 0, len(queued))
+		for _, k := range queued {
+			keys = append(keys, workqueue.QueueKey{Key: k})
+		}
+		return workqueue.QueueKeys(keys...)
+	})
+	for _, tc := range []struct {
+		name string
+		opts []Option
+		key  string
+		want []string
+	}{{
+		name: "installation keys",
+		opts: []Option{WithReconcilerInstallationKeys(), reconcile},
+		key:  InstallationKey("https://github.com/owner/repo/issues/123", inst),
+		want: []string{
+			InstallationKey("https://github.com/owner/repo/issues/123", inst),
+			InstallationKey("https://github.com/OWNER/other/pull/9?rerun=abc", inst),
+			"https://github.com/someone-else/repo/issues/1",
+			InstallationKey("https://github.com/owner/repo/pull/2", Installation{AppID: 12, ID: 99}),
+			"not a url",
+		},
+	}, {
+		name: "plain key",
+		opts: []Option{WithReconcilerInstallationKeys(), reconcile},
+		key:  "https://github.com/owner/repo/issues/123",
+		want: queued,
+	}, {
+		name: "default",
+		opts: []Option{reconcile},
+		key:  InstallationKey("https://github.com/owner/repo/issues/123", inst),
+		want: queued,
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := NewReconciler(NewClientCache(mockTokenSourceFunc), tc.opts...)
+			resp, err := r.Process(t.Context(), &workqueue.ProcessRequest{Key: tc.key})
+			if err != nil {
+				t.Fatalf("Process: got err = %v, want nil", err)
+			}
+			got := make([]string, 0, len(resp.GetQueueKeys()))
+			for _, qk := range resp.GetQueueKeys() {
+				got = append(got, qk.GetKey())
+			}
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("queued keys (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestReconciler_ResourceFilterDrops proves a resource the filter rejects is
+// dropped before a GitHub client is fetched.
+func TestReconciler_ResourceFilterDrops(t *testing.T) {
+	called := false
+	r := NewReconciler(NewClientCache(func(context.Context, string, string) (oauth2.TokenSource, error) {
+		t.Fatal("token source requested for a filtered resource")
+		return nil, nil
+	}),
+		WithReconcilerResourceFilter(func(context.Context, *Resource) (bool, error) { return false, nil }),
+		WithReconciler(func(context.Context, *Resource, *github.Client) error {
+			called = true
+			return nil
+		}))
+	if err := r.Reconcile(t.Context(), "https://github.com/owner/repo/issues/123"); err != nil {
+		t.Fatalf("Reconcile: got err = %v, want nil", err)
+	}
+	if called {
+		t.Error("reconcile function called for a filtered resource")
+	}
+}
+
+// TestReconciler_ResourceFilterAfterOwnerFilter: an owner the owner filter
+// drops never reaches the resource filter.
+func TestReconciler_ResourceFilterAfterOwnerFilter(t *testing.T) {
+	r := NewReconciler(NewClientCache(func(context.Context, string, string) (oauth2.TokenSource, error) {
+		t.Fatal("token source requested for a filtered owner")
+		return nil, nil
+	}),
+		WithReconcilerOwnerFilter(func(context.Context, string) (bool, error) { return false, nil }),
+		WithReconcilerResourceFilter(func(context.Context, *Resource) (bool, error) {
+			t.Fatal("resource filter called for an owner the owner filter dropped")
+			return false, nil
+		}),
+		WithReconciler(func(context.Context, *Resource, *github.Client) error {
+			t.Fatal("reconcile function called for a filtered owner")
+			return nil
+		}))
+	if err := r.Reconcile(t.Context(), "https://github.com/owner/repo/issues/123"); err != nil {
+		t.Fatalf("Reconcile: got err = %v, want nil", err)
+	}
+}
+
+// TestReconciler_ResourceFilterErrorRetries: a resource filter that cannot
+// answer fails the attempt, so the key is retried rather than dropped, and
+// the reconcile function does not run.
+func TestReconciler_ResourceFilterErrorRetries(t *testing.T) {
+	errFilter := errors.New("entitlement read failed")
+	r := NewReconciler(NewClientCache(func(context.Context, string, string) (oauth2.TokenSource, error) {
+		t.Fatal("token source requested when the filter failed")
+		return nil, nil
+	}),
+		WithReconcilerResourceFilter(func(context.Context, *Resource) (bool, error) { return false, errFilter }),
+		WithReconciler(func(context.Context, *Resource, *github.Client) error {
+			t.Fatal("reconcile function called when the filter failed")
+			return nil
+		}))
+	_, err := r.Process(t.Context(), &workqueue.ProcessRequest{Key: "https://github.com/owner/repo/issues/123"})
+	if !errors.Is(err, errFilter) {
+		t.Fatalf("Process: got err = %v, want one wrapping %v", err, errFilter)
+	}
+	if workqueue.GetNonRetriableDetails(err) != nil {
+		t.Errorf("Process: got a non-retriable error %v, want a retried one", err)
+	}
+}
+
 // TestReschedules proves Reschedules agrees with what Process answers: an
 // error it reschedules comes back as a requeue or keys to queue, so the
 // dispatcher does not count it as a failed attempt.
