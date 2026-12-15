@@ -210,3 +210,16 @@ type DeadLetteredKey interface {
 	// GetAttempts returns the number of attempts before the key was dead-lettered.
 	GetAttempts() int
 }
+
+// QueueServiceBackend is implemented by backends that can serve QueueService:
+// enqueue results and listings.
+type QueueServiceBackend interface {
+	// Enqueue queues key as Queue does, and reports whether it merged into
+	// an already queued entry.
+	Enqueue(ctx context.Context, key string, opts Options) (EnqueueResponse_Result, error)
+
+	// ListKeys returns a page of keys, as ListKeysRequest describes. Its
+	// queue is ignored, a page size of zero or less means 100, and one over
+	// 1000 means 1000.
+	ListKeys(ctx context.Context, req *ListKeysRequest) (*ListKeysResponse, error)
+}

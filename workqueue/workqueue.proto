@@ -4,9 +4,29 @@ option go_package = "chainguard.dev/driftlessaf/workqueue";
 
 package chainguard.workqueue;
 
+import "google/protobuf/timestamp.proto";
+
 service WorkqueueService {
   rpc Process(ProcessRequest) returns (ProcessResponse) {}
   rpc GetKeyState(GetKeyStateRequest) returns (KeyState) {}
+}
+
+// QueueService is a queue's API for producers and readers. It is separate from
+// WorkqueueService, which every reconciler implements, so that these calls are
+// served by a queue's receiver and never end up on a reconciler.
+//
+// Every request names its queue. A server that serves one queue refuses a
+// request for another, so a caller pointed at the wrong endpoint fails rather
+// than writing to the wrong queue.
+service QueueService {
+  // Enqueue queues keys. An item for a key that is already queued merges
+  // into it: the higher priority wins, and so does the earlier not-before,
+  // with two exceptions. An item without a floor leaves a queued floor as it
+  // is, and an item with a floor replaces a queued not-before that has none,
+  // later or earlier. Between two floors the later one wins.
+  rpc Enqueue(EnqueueRequest) returns (EnqueueResponse) {}
+  // ListKeys pages through the queue's keys in key order.
+  rpc ListKeys(ListKeysRequest) returns (ListKeysResponse) {}
 }
 
 message ProcessRequest {
@@ -93,4 +113,76 @@ message KeyState {
 // NoRetryDetails is a marker message that indicates that the key should not be retried.
 message NoRetryDetails {
   string message = 1; // A message describing why the key should not be retried.
+}
+
+// EnqueueItem is one key to queue.
+message EnqueueItem {
+  string key = 1;
+
+  // Higher values are processed first. A merge keeps the higher of the queued
+  // and the incoming priority.
+  int64 priority = 2;
+
+  // When the key becomes eligible. Unset means now. A delay must fit in a
+  // 64-bit count of nanoseconds, about 292 years.
+  oneof when {
+    int64 delay_seconds = 3;
+    google.protobuf.Timestamp not_before = 4;
+  }
+
+  // Marks not_before as a floor that a later enqueue without one can't pull
+  // earlier, and that replaces a queued not-before without a floor. A floor
+  // is clamped to workqueue.MaximumRequeueFloor (an hour by default) from
+  // now, as a floored requeue is.
+  bool not_before_floor = 5;
+}
+
+message EnqueueRequest {
+  string queue = 1;
+
+  // At most 100 items per call. Items apply concurrently, so two items for
+  // one key apply in no particular order. A call that fails may have applied
+  // some of its items.
+  repeated EnqueueItem items = 2;
+}
+
+message EnqueueResponse {
+  enum Result {
+    RESULT_UNSPECIFIED = 0;
+    // The key wasn't queued, and now is.
+    QUEUED = 1;
+    // The key was queued, and the item was merged into it.
+    MERGED = 2;
+  }
+
+  // One per item, in request order.
+  repeated Result results = 1;
+}
+
+message ListKeysRequest {
+  string queue = 1;
+
+  // The states to list. Empty means all. UNKNOWN is refused.
+  repeated KeyState.Status states = 2;
+
+  // Only keys that start with this.
+  string key_prefix = 3;
+
+  // At most this many keys per page. Zero means 100, and the most is 1000.
+  int32 page_size = 4;
+
+  // The next_page_token of the previous page, or empty for the first.
+  string page_token = 5;
+}
+
+message ListKeysResponse {
+  // In key order, one per key. The state filter selects the keys in any of
+  // the requested states, and a key's status is the first of the requested
+  // states it is in, in this order: in progress, queued, dead letter. So
+  // listing DEAD_LETTER reports a redriven key that is also queued again as
+  // DEAD_LETTER. With no filter, a key's state is what GetKeyState reports.
+  repeated KeyState keys = 1;
+
+  // Empty on the last page.
+  string next_page_token = 2;
 }

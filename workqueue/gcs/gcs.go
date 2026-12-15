@@ -196,45 +196,8 @@ func parsePriority(s string) int64 {
 
 // Queue implements workqueue.Interface.
 func (w *wq) Queue(ctx context.Context, key string, opts workqueue.Options) error {
-	writer := w.client.Object(fmt.Sprintf("%s%s", queuedPrefix, key)).If(storage.Conditions{
-		DoesNotExist: true,
-	}).NewWriter(ctx)
-	// The object is empty. The default ChunkSize makes every Writer allocate a
-	// 16 MiB upload buffer up front, which a busy ingress multiplies by its
-	// request concurrency. The minimum still buffers the payload, which the
-	// client needs to retry a transient failure; zero would turn those off.
-	writer.ChunkSize = googleapi.MinUploadChunkSize
-
-	writer.Metadata = map[string]string{
-		priorityMetadataKey: formatPriority(opts.Priority),
-	}
-	writer.Metadata[notBeforeMetadataKey] = opts.NotBefore.UTC().Format(time.RFC3339)
-	if opts.NotBeforeFloor {
-		writer.Metadata[notBeforeFloorMetadataKey] = notBeforeFloorValue
-	}
-
-	mAddedKeys.With(w.baseLabels()).Add(1)
-
-	if _, err := writer.Write([]byte("")); err != nil {
-		clog.WarnContextf(ctx, "Queue: Write failed for key %q: %v", key, err)
-		return fmt.Errorf("Write() = %w", err)
-	}
-	if exists, err := checkPreconditionFailedOk(writer.Close()); err != nil {
-		clog.WarnContextf(ctx, "Queue: Close failed for key %q: %v", key, err)
-		return fmt.Errorf("Close() = %w", err)
-	} else if exists {
-		clog.DebugContextf(ctx, "Key %q already exists", key)
-		mDedupedKeys.With(w.baseLabels()).Add(1)
-
-		if err := updateMetadata(ctx, w.client, key, writer.Metadata, true); err != nil {
-			if errors.Is(err, storage.ErrObjectNotExist) {
-				clog.InfoContextf(ctx, "Key %q was deleted before we could fetch the duplicate, recursing.", key)
-				return w.Queue(ctx, key, opts)
-			}
-			return fmt.Errorf("updateMetadata() = %w", err)
-		}
-	}
-	return nil
+	_, err := w.Enqueue(ctx, key, opts)
+	return err
 }
 
 // updateMetadataAttempts bounds updateMetadata's read-merge-write loop.
@@ -696,12 +659,15 @@ type objectAttrs struct {
 }
 
 func (w *wq) getAttrs(ctx context.Context, objKey string) (objectAttrs, error) {
-	obj := w.client.Object(objKey)
-	attrs, err := obj.Attrs(ctx)
+	attrs, err := w.client.Object(objKey).Attrs(ctx)
 	if err != nil {
 		return objectAttrs{}, err
 	}
+	return objectAttrsOf(attrs), nil
+}
 
+// objectAttrsOf reads the attributes a KeyState reports from a key's object.
+func objectAttrsOf(attrs *storage.ObjectAttrs) objectAttrs {
 	var attempts int
 	if att, ok := attrs.Metadata[attemptsMetadataKey]; ok && att != "" {
 		if parsedAttempts, err := strconv.Atoi(att); err == nil {
@@ -726,52 +692,44 @@ func (w *wq) getAttrs(ctx context.Context, objKey string) (objectAttrs, error) {
 		priority:    priority,
 		notBefore:   notBefore,
 		createdTime: attrs.Created,
-	}, nil
+	}
 }
 
-func (w *wq) getInProgressKey(ctx context.Context, key string) (*workqueue.KeyState, error) {
-	attrs, err := w.getAttrs(ctx, fmt.Sprintf("%s%s", inProgressPrefix, key))
-	if err != nil {
-		return nil, err
+// keyState returns the state Get reports for key, whose object under prefix
+// has attrs.
+func keyState(key, prefix string, attrs objectAttrs) *workqueue.KeyState {
+	switch prefix {
+	case inProgressPrefix:
+		return &workqueue.KeyState{
+			Key:           key,
+			Status:        workqueue.KeyState_IN_PROGRESS,
+			Attempts:      attrs.attempts,
+			Priority:      attrs.priority,
+			NotBeforeTime: attrs.notBefore.Unix(),
+		}
+	case queuedPrefix:
+		return &workqueue.KeyState{
+			Key:           key,
+			Status:        workqueue.KeyState_QUEUED,
+			Attempts:      attrs.attempts,
+			Priority:      attrs.priority,
+			QueuedTime:    attrs.createdTime.Unix(),
+			NotBeforeTime: attrs.notBefore.Unix(),
+		}
+	default:
+		return &workqueue.KeyState{
+			Key:           key,
+			Status:        workqueue.KeyState_DEAD_LETTER,
+			Attempts:      attrs.attempts,
+			Priority:      attrs.priority,
+			QueuedTime:    attrs.createdTime.Unix(),
+			NotBeforeTime: attrs.notBefore.Unix(),
+		}
 	}
-	return &workqueue.KeyState{
-		Key:           key,
-		Status:        workqueue.KeyState_IN_PROGRESS,
-		Attempts:      attrs.attempts,
-		Priority:      attrs.priority,
-		NotBeforeTime: attrs.notBefore.Unix(),
-	}, nil
 }
 
-func (w *wq) getQueuedKey(ctx context.Context, key string) (*workqueue.KeyState, error) {
-	attrs, err := w.getAttrs(ctx, fmt.Sprintf("%s%s", queuedPrefix, key))
-	if err != nil {
-		return nil, err
-	}
-	return &workqueue.KeyState{
-		Key:           key,
-		Status:        workqueue.KeyState_QUEUED,
-		Attempts:      attrs.attempts,
-		Priority:      attrs.priority,
-		QueuedTime:    attrs.createdTime.Unix(),
-		NotBeforeTime: attrs.notBefore.Unix(),
-	}, nil
-}
-
-func (w *wq) getDeadLetterKey(ctx context.Context, key string) (*workqueue.KeyState, error) {
-	attrs, err := w.getAttrs(ctx, fmt.Sprintf("%s%s", deadLetterPrefix, key))
-	if err != nil {
-		return nil, err
-	}
-	return &workqueue.KeyState{
-		Key:           key,
-		Status:        workqueue.KeyState_DEAD_LETTER,
-		Attempts:      attrs.attempts,
-		Priority:      attrs.priority,
-		QueuedTime:    attrs.createdTime.Unix(),
-		NotBeforeTime: attrs.notBefore.Unix(),
-	}, nil
-}
+// statePrefixes lists the state prefixes in the order Get looks a key up in.
+var statePrefixes = []string{inProgressPrefix, queuedPrefix, deadLetterPrefix}
 
 // Get implements workqueue.Interface.
 //
@@ -780,10 +738,10 @@ func (w *wq) getDeadLetterKey(ctx context.Context, key string) (*workqueue.KeySt
 // read error is returned as it is, so a transient failure or a missing
 // permission does not read as an absent key.
 func (w *wq) Get(ctx context.Context, key string) (*workqueue.KeyState, error) {
-	for _, get := range []func(context.Context, string) (*workqueue.KeyState, error){w.getInProgressKey, w.getQueuedKey, w.getDeadLetterKey} {
-		state, err := get(ctx, key)
+	for _, prefix := range statePrefixes {
+		attrs, err := w.getAttrs(ctx, prefix+key)
 		if err == nil {
-			return state, nil
+			return keyState(key, prefix, attrs), nil
 		}
 		if !errors.Is(err, storage.ErrObjectNotExist) {
 			return nil, fmt.Errorf("getting key %q: %w", key, err)
