@@ -112,6 +112,9 @@ type Session[T any] struct {
 	// Set only for a manager built with WithConversationComments.
 	conversationByID map[string]gqlConversationComment
 
+	// reviewBodyByID binds body replies to the exact review text read by this session.
+	reviewBodyByID map[string]gqlReviewBodyNode
+
 	// reviewBodies serves the full text of review bodies longer than the
 	// rendered preview through the finding logs callback.
 	reviewBodies *reviewBodyReader
@@ -1182,14 +1185,10 @@ func (s *Session[T]) FindingsFullText() []callbacks.Finding {
 }
 
 // HasUnresolvedReviews reports whether the PR carries review feedback the bot
-// still owes a response to. A review body on the current head commit always
-// counts: bodies carry no reply or resolution and drop out once the bot pushes a
-// new commit, so a body still present is unaddressed feedback. A review thread
-// counts only while it awaits the bot, meaning its most recent relevant comment
-// is not the bot's own reply (see threadAwaitsReply); a thread the bot answered
-// last is settled until a trusted author replies again, and a resolved thread is
-// never a finding. A conversation comment always counts too: it stops being a
-// finding once the bot has replied to it. Returns false if no PR exists.
+// still owes a response to. Thread and conversation findings drop out after
+// the bot answers them. Review bodies drop out after a push, or, with
+// WithReviewBodyReplies, after the bot answers that exact text. This says
+// nothing about the reviewer's acceptance of the answer.
 //
 // Callers gate ResetCommitBudget on this so review feedback grants a fresh
 // commit budget. Because a thread the bot has answered no longer counts, a
@@ -1233,8 +1232,8 @@ func (s *Session[T]) findingByID(kind callbacks.FindingKind, identifier string) 
 // before acting, so a caller cannot direct a GitHub read or mutation at a
 // finding this session never surfaced.
 //
-// Reply requires WithFindingReplies. ResolveWithReply additionally requires
-// WithCombinedFindingResolution so consumers can adapt their prompts, callback
+// Reply requires WithFindingReplies or WithReviewBodyReplies.
+// ResolveWithReply additionally requires WithCombinedFindingResolution so consumers can adapt their prompts, callback
 // wrappers and eval fixtures before changing their tool contract.
 //
 // Resolve, Reply and ResolveWithReply queue actions without touching GitHub.
@@ -1312,11 +1311,16 @@ func (s *Session[T]) FindingCallbacks() callbacks.FindingCallbacks {
 	}
 	if s.repliesEnabled() {
 		cb.Reply = func(_ context.Context, identifier, body string) error {
-			if strings.HasPrefix(identifier, reviewBodyIdentifierPrefix) {
+			if strings.HasPrefix(identifier, reviewBodyIdentifierPrefix) && !s.manager.reviewBodyReplies {
 				return errors.New("cannot reply to review body findings, only review thread findings can be replied to")
 			}
 			if _, err := s.findingByID(callbacks.FindingKindReview, identifier); err != nil {
 				return err
+			}
+			if strings.HasPrefix(identifier, reviewBodyIdentifierPrefix) {
+				if _, available := s.reviewBodyByID[identifier]; !available {
+					return errors.New("review body reply unavailable: complete reply history was not read; leave the finding open")
+				}
 			}
 			body = sanitizeReplyBody(body)
 			if body == "" {
@@ -1474,15 +1478,15 @@ func (s *Session[T]) BeginThreadActionScope() (discard func()) {
 // threadAwaitsReply) and so never revisits, and a retracted reply hands the
 // thread back to the bot.
 //
-// Replies to conversation comments are taken out first and posted whether or
-// not the run committed a change (see postConversationReplies); the rules above
+// Replies to conversation comments and review bodies are posted whether or
+// not the run committed a change (see postCommentReplies); the rules above
 // cover the rest. One that does not post counts in the number returned, like a
 // thread reply. A run that fails never reaches this flush: it drops them with
 // the other queued thread actions (see dropThreadActions), so the comment is
 // offered again on the next run.
 func (s *Session[T]) flushThreadActions(ctx context.Context, committed bool) (unposted int) {
 	replies, resolves := s.threads.take()
-	replies, unposted = s.postConversationReplies(ctx, replies)
+	replies, unposted = s.postCommentReplies(ctx, replies)
 	if len(replies) == 0 && len(resolves) == 0 {
 		return unposted
 	}
@@ -1536,17 +1540,20 @@ func (s *Session[T]) markReply(body string) string {
 	return body + "\n\n" + threadReplyMarker(s.manager.identity)
 }
 
-// postConversationReplies posts the queued replies that answer conversation
-// comments, then returns the rest, which are review-thread replies, and how
-// many conversation replies did not post. A conversation reply stands on its
-// own, since the agent may only be answering a question, so it is posted
-// whether or not the run committed a change. A run that fails drops it with the
-// other queued thread actions instead (see dropThreadActions), so the comment is
-// offered again on the next run. A failed post is logged and counted: the
-// comment still has no reply, so the next run offers it to the agent again.
-func (s *Session[T]) postConversationReplies(ctx context.Context, replies []threadReply) (rest []threadReply, unposted int) {
+// postCommentReplies publishes standalone answers to conversation comments and
+// review bodies, leaving thread actions for their separate commit safeguards.
+// A successful run may answer without changing code; a failed run drops its
+// queue before reaching this point. Failed posts remain findings on the next run.
+func (s *Session[T]) postCommentReplies(ctx context.Context, replies []threadReply) (rest []threadReply, unposted int) {
 	rest = make([]threadReply, 0, len(replies))
 	for _, r := range replies {
+		if strings.HasPrefix(r.threadID, reviewBodyIdentifierPrefix) {
+			if err := s.postReviewBodyReply(ctx, r); err != nil {
+				clog.WarnContext(ctx, "failed to post a review body reply", "review", r.threadID, "error", err.Error())
+				unposted++
+			}
+			continue
+		}
 		if !strings.HasPrefix(r.threadID, conversationIdentifierPrefix) {
 			rest = append(rest, r)
 			continue

@@ -77,8 +77,9 @@ type FindingCallbacks struct {
 	// publication safeguards, such as waiting for the fixing commit to push.
 	ResolveWithReply func(ctx context.Context, identifier, body string) error
 
-	// Reply posts a reply in a review thread finding's thread, e.g. a short
-	// disposition before resolving it or a refutation when leaving it open.
+	// Reply answers review feedback, e.g. a short disposition before
+	// resolving a thread or a refutation for the reviewer to reassess.
+	// Implementations may also support linked replies to review bodies.
 	// body is the reply text; the callback bounds its length.
 	Reply func(ctx context.Context, identifier, body string) error
 

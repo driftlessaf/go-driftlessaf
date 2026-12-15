@@ -236,16 +236,16 @@ func replyFindingTool[Resp any](reply func(context.Context, string, string) erro
 	return Tool[Resp]{
 		Def: Definition{
 			Name: "reply_to_finding",
-			Description: "Reply in a review thread finding's thread with a short disposition (one or two sentences): the fix you made before resolving it, or the refutation when you leave an automated finding open. " +
-				"Only works for review thread findings, not CI checks or review bodies. A reply describing a fix is posted once the change has been pushed; a refutation is posted even when nothing changes.",
+			Description: "Reply to a review finding with a short disposition (one or two sentences): the fix you made before resolving a thread, or a refutation for the reviewer to reassess. " +
+				"Review thread replies are supported; a consumer may also enable linked PR-comment replies to review bodies. CI checks cannot be replied to. A reply describing a thread fix is posted once the change has been pushed; a refutation is posted even when nothing changes.",
 			Parameters: []Parameter{
-				{Name: "identifier", Type: "string", Description: "The identifier of the review thread finding to reply to (from the request's findings list)", Required: true},
+				{Name: "identifier", Type: "string", Description: "The identifier of the review finding to reply to (from the request's findings list)", Required: true},
 				{Name: "body", Type: "string", Description: "The reply text (one or two sentences)", Required: true},
 			},
 			Annotations: &ToolAnnotations{
 				Destructive: new(false),
 				// reply_to_finding posts a comment scoped to the current PR's
-				// review thread using a pre-authenticated client; it does not
+				// review feedback using a pre-authenticated client; it does not
 				// open arbitrary external connections.
 				OpenWorld: new(false),
 			},

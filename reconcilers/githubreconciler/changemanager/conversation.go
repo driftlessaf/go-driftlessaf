@@ -54,7 +54,7 @@ var replyMarkerRE = regexp.MustCompile(`\A` + regexp.QuoteMeta(replyMarkerPrefix
 // anyReplyMarkerRE matches a reply tag anywhere in a text. It is used to take
 // tag-shaped text out of what a person or the agent wrote before that text goes
 // into a reply.
-var anyReplyMarkerRE = regexp.MustCompile(regexp.QuoteMeta(replyMarkerPrefix) + `\d+` + regexp.QuoteMeta(replyMarkerSuffix))
+var anyReplyMarkerRE = regexp.MustCompile(`<!-- changemanager:reply-to(?:-review)?:\d+(?::[a-f0-9]{64})? -->`)
 
 // replyMarker returns the hidden tag for a reply to the comment with this ID.
 func replyMarker(commentID int64) string {

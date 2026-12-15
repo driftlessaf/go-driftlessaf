@@ -80,6 +80,22 @@ func WithFindingReplies[T any]() Option[T] {
 	}
 }
 
+// WithReviewBodyReplies lets the fixer answer a review-body finding with a
+// linked PR comment, including when it changes no code. It enables finding
+// replies and reads conversation comments to avoid answering the same review
+// text again. Review bodies cannot be resolved; reassessment remains with the
+// reviewer. Other consumers retain thread-only replies unless they opt in.
+// Deduplication answers each review text once; consumers must separately bound
+// any agent loop that these replies trigger.
+// Hitting the reply-history limit disables body replies without hiding feedback
+// or preventing other findings from being repaired.
+func WithReviewBodyReplies[T any]() Option[T] {
+	return func(cm *CM[T]) {
+		cm.findingReplies = true
+		cm.reviewBodyReplies = true
+	}
+}
+
 // WithCombinedFindingResolution lets resolve_finding carry a disposition reply.
 // It requires WithFindingReplies. Enable it only when the consumer's prompt,
 // callback wrappers and eval fixtures support the combined operation; otherwise
@@ -437,6 +453,7 @@ type CM[T any] struct {
 	handlesFindings               bool
 	completeReviewBodies          bool
 	findingReplies                bool
+	reviewBodyReplies             bool
 	combinedFindingResolution     bool
 	maxCommits                    int
 	excludeMergeCommitsFromBudget bool
@@ -874,6 +891,7 @@ func (cm *CM[T]) NewSession(
 
 		awaitingReviewThreads map[string]struct{}
 		conversationByID      map[string]gqlConversationComment
+		reviewBodyByID        map[string]gqlReviewBodyNode
 		reviewBodies          *reviewBodyReader
 	)
 
@@ -960,6 +978,18 @@ func (cm *CM[T]) NewSession(
 		// Collect review body findings from trusted authors on the current commit
 		findings = append(findings, collectReviewBodyFindings(ctx, pr.HeadRefOid, pr.Reviews, cm.trustedReviewAuthors, pr.ReviewThreads)...)
 
+		if cm.reviewBodyReplies && slices.ContainsFunc(findings, func(f callbacks.Finding) bool { return strings.HasPrefix(f.Identifier, reviewBodyIdentifierPrefix) }) && !slices.Contains(prLabels, skipLabelFor(cm.identity)) {
+			comments, err := queryReviewBodyReplies(ctx, gqlClient, owner, repo, pr.Number, pr.HeadRefOid)
+			switch {
+			case errors.Is(err, errReviewBodyReplyHistoryLimit):
+				clog.WarnContext(ctx, "review body replies disabled: history limit reached; retaining feedback and continuing other repair work")
+			case err != nil:
+				return nil, err
+			default:
+				findings, reviewBodyByID = unansweredReviewBodies(cm.identity, findings, pr.Reviews, comments)
+			}
+		}
+
 		// Collect conversation comments from trusted authors, for a manager that
 		// asked for them. A pull request with this manager's skip label is left
 		// alone, so its comments are not read. Assignees are not checked here: only
@@ -1021,6 +1051,7 @@ func (cm *CM[T]) NewSession(
 
 		reviewThreadsAwaitingReply: awaitingReviewThreads,
 		conversationByID:           conversationByID,
+		reviewBodyByID:             reviewBodyByID,
 		reviewBodies:               reviewBodies,
 		threads:                    &threadActions{},
 	}
