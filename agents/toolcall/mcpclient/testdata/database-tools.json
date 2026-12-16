@@ -1,0 +1,171 @@
+[
+  {
+    "name": "execute_query",
+    "description": "Run a read-only query.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "minLength": 1
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Value"
+          }
+        },
+        "maxRows": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "exclusiveMaximum": 100001
+        },
+        "timeout": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "duration"
+            },
+            {
+              "type": "integer",
+              "minimum": 1
+            }
+          ]
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "$defs": {
+        "Value": {
+          "description": "A typed cell value.",
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        }
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "create_table",
+    "description": "Create a table.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "table": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,62}$"
+        },
+        "columns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Column"
+          }
+        },
+        "partition": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Column"
+            },
+            {
+              "type": "object",
+              "required": [
+                "type"
+              ]
+            }
+          ]
+        },
+        "sampleRate": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "multipleOf": 0.01
+        },
+        "comment": {
+          "type": "string",
+          "not": {
+            "pattern": "^\\s*$"
+          }
+        }
+      },
+      "required": [
+        "table",
+        "columns"
+      ],
+      "$defs": {
+        "Column": {
+          "type": "object",
+          "title": "Column",
+          "properties": {
+            "name": {
+              "type": "string",
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "STRING",
+                "INT64",
+                "FLOAT64",
+                "BOOL"
+              ]
+            },
+            "nullable": {
+              "type": "boolean",
+              "default": true
+            }
+          },
+          "required": [
+            "name",
+            "type"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "drop_table",
+    "description": "Drop a table.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "table": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "table"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  }
+]

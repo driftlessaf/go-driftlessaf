@@ -1,0 +1,306 @@
+[
+  {
+    "name": "get_service",
+    "description": "Get a service.",
+    "inputSchema": {
+      "type": "object",
+      "description": "Request to get a service.",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Service name.",
+          "x-example-identifier": true
+        }
+      },
+      "required": [
+        "name"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "list_services",
+    "description": "List services in a region.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "region": {
+          "type": "string"
+        },
+        "pageSize": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500
+        },
+        "pageToken": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "region"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "deploy_from_image",
+    "description": "Deploy a service from a container image.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "service": {
+          "$ref": "#/$defs/Service"
+        }
+      },
+      "required": [
+        "service"
+      ],
+      "$defs": {
+        "Container": {
+          "type": "object",
+          "description": "A container to run.",
+          "properties": {
+            "image": {
+              "type": "string",
+              "description": "Image reference."
+            },
+            "args": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "env": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/EnvVar"
+              }
+            },
+            "ports": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Port"
+              },
+              "maxItems": 1
+            }
+          },
+          "required": [
+            "image"
+          ]
+        },
+        "EnvVar": {
+          "type": "object",
+          "description": "An environment variable.",
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+            },
+            "value": {
+              "type": "string"
+            },
+            "valueSource": {
+              "$ref": "#/$defs/EnvVarSource"
+            }
+          },
+          "required": [
+            "name"
+          ]
+        },
+        "EnvVarSource": {
+          "type": "object",
+          "description": "Where an environment variable's value comes from.",
+          "properties": {
+            "secretKeyRef": {
+              "$ref": "#/$defs/SecretRef"
+            }
+          }
+        },
+        "Port": {
+          "type": "object",
+          "description": "A port the container listens on.",
+          "properties": {
+            "containerPort": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 1,
+              "maximum": 65535,
+              "description": "Port number."
+            },
+            "name": {
+              "type": "string",
+              "enum": [
+                "http1",
+                "h2c"
+              ],
+              "description": "Protocol name."
+            }
+          }
+        },
+        "SecretRef": {
+          "type": "object",
+          "description": "Selects a key of a stored secret.",
+          "properties": {
+            "secret": {
+              "type": "string",
+              "description": "Secret name."
+            },
+            "version": {
+              "type": "string",
+              "default": "latest",
+              "description": "Secret version."
+            }
+          },
+          "required": [
+            "secret"
+          ]
+        },
+        "Service": {
+          "type": "object",
+          "description": "A deployed service.",
+          "properties": {
+            "name": {
+              "type": "string",
+              "description": "Service name.",
+              "x-example-identifier": true
+            },
+            "region": {
+              "type": "string",
+              "x-example-immutable": true
+            },
+            "template": {
+              "$ref": "#/$defs/Template"
+            },
+            "labels": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "uid": {
+              "type": "string",
+              "readOnly": true
+            }
+          },
+          "required": [
+            "name",
+            "region"
+          ]
+        },
+        "Template": {
+          "type": "object",
+          "description": "The revision template.",
+          "properties": {
+            "containers": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Container"
+              }
+            },
+            "maxConcurrency": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000,
+              "default": 80
+            }
+          }
+        }
+      }
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "deploy_from_archive",
+    "description": "Deploy a service from a source archive.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "service": {
+          "type": "string"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SourceFile"
+          }
+        }
+      },
+      "required": [
+        "service",
+        "files"
+      ],
+      "$defs": {
+        "SourceFile": {
+          "type": "object",
+          "description": "A source file to upload.",
+          "properties": {
+            "filename": {
+              "type": "string"
+            },
+            "content": {
+              "type": "string",
+              "format": "byte",
+              "writeOnly": true,
+              "description": "Base64 file content."
+            }
+          },
+          "required": [
+            "filename",
+            "content"
+          ]
+        }
+      }
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "deploy_from_file_contents",
+    "description": "Deploy a service from inline file contents.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "service": {
+          "type": "string"
+        },
+        "contents": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "File name to content."
+        }
+      },
+      "required": [
+        "service",
+        "contents"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  }
+]

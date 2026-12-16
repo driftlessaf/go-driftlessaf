@@ -440,28 +440,38 @@ Claude Code / External Agent
 [Vertex AI Matching Engine]
 ```
 
-Agents consume MCP tools via the `mcptool.NewProvider` wrapper, which connects
+Agents consume MCP tools via the `mcpclient.NewProvider` wrapper
+(`chainguard.dev/driftlessaf/agents/toolcall/mcpclient`), which connects
 lazily when `Tools()` is called:
 
 ```go
 // Empty -> Skills -> MCP (includes remote RAG tools)
-provider := mcptool.NewProvider[*Response, skills.Tools[toolcall.EmptyTools]](
+provider := mcpclient.NewProvider[*Response, skills.Tools[toolcall.EmptyTools]](
     skills.NewToolsProvider[*Response, toolcall.EmptyTools](
         toolcall.NewEmptyToolsProvider[*Response](),
     ),
 )
 
 // MCP tools appear as "rag__search", "rag__list_corpora"
-cb := mcptool.NewTools(
+cb := mcpclient.NewTools(
     skills.NewTools(skillsdata.FS, toolcall.EmptyTools{}),
-    mcptool.Config{
-        MCPServers: map[string]mcptool.ServerConfig{
-            "rag": {Type: "http", URL: "https://rag-mcp-server.../"},
+    mcpclient.Config{
+        MCPServers: map[string]mcpclient.ServerConfig{
+            "rag": {
+                Type:           "http",
+                URL:            "https://rag-mcp-server.../",
+                Tools:          []string{"search", "list_corpora"},
+                MaxResultBytes: 64 << 10,
+            },
         },
     },
-    mcptool.WithAuth(myAuthenticator),
+    mcpclient.WithAuth[skills.Tools[toolcall.EmptyTools]](myAuthenticator),
 )
 ```
+
+`Tools` registers only the listed tools, and `MaxResultBytes` replaces a
+larger result with an error. The authenticator is called only for requests
+to the configured server's origin.
 
 **Authentication layers:**
 

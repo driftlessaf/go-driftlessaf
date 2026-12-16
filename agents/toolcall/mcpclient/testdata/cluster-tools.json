@@ -1,0 +1,236 @@
+[
+  {
+    "name": "list_clusters",
+    "description": "List clusters.",
+    "inputSchema": {
+      "type": "object",
+      "description": "Request to list the clusters of a location.",
+      "properties": {
+        "parent": {
+          "type": "string",
+          "description": "Location to list."
+        },
+        "readMask": {
+          "type": "string",
+          "format": "field-mask",
+          "pattern": "^[a-z_]+(\\.[a-z_]+)*(,[a-z_]+(\\.[a-z_]+)*)*$",
+          "description": "Fields to return."
+        }
+      },
+      "required": [
+        "parent"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "get_cluster",
+    "description": "Get a cluster.",
+    "inputSchema": {
+      "type": "object",
+      "description": "Request to get a cluster.",
+      "properties": {
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "get_resource",
+    "description": "Get a resource.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "outputFormat": {
+          "type": "string",
+          "enum": [
+            "YAML",
+            "JSON",
+            "TABLE"
+          ],
+          "x-example-enum-descriptions": [
+            "YAML text.",
+            "JSON text.",
+            "A summary table."
+          ],
+          "default": "YAML"
+        }
+      },
+      "required": [
+        "name",
+        "kind"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "list_resources",
+    "description": "List resources that match selectors.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "selectors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Selector"
+          }
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "$defs": {
+        "Selector": {
+          "type": "object",
+          "description": "Selects resources by label.",
+          "properties": {
+            "key": {
+              "type": "string"
+            },
+            "operator": {
+              "type": "string",
+              "enum": [
+                "In",
+                "NotIn",
+                "Exists"
+              ]
+            },
+            "values": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "key",
+            "operator"
+          ]
+        }
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "apply_manifest",
+    "description": "Apply a manifest.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "manifest": {
+          "type": "string",
+          "minLength": 1
+        },
+        "dryRun": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "manifest"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "delete_resource",
+    "description": "Delete a resource.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "gracePeriodSeconds": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 30
+        }
+      },
+      "required": [
+        "name",
+        "kind"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "get_logs",
+    "description": "Read a workload's logs.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "tailLines": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000,
+          "default": 100
+        },
+        "since": {
+          "type": "string",
+          "format": "duration",
+          "deprecated": true
+        }
+      },
+      "required": [
+        "name"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  }
+]
