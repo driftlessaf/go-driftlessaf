@@ -75,13 +75,9 @@ func parseTag(tag string, meta *tagMetadata) {
 			continue
 		}
 
-		kv := strings.SplitN(part, "=", 2)
-		key := strings.ToLower(strings.TrimSpace(kv[0]))
-
-		var value string
-		if len(kv) == 2 {
-			value = strings.TrimSpace(kv[1])
-		}
+		rawKey, rawValue, _ := strings.Cut(part, "=")
+		key := strings.ToLower(strings.TrimSpace(rawKey))
+		value := strings.TrimSpace(rawValue)
 
 		switch key {
 		case "name":
