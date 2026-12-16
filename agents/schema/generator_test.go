@@ -13,6 +13,8 @@ import (
 
 	"chainguard.dev/driftlessaf/agents/judge"
 	"chainguard.dev/driftlessaf/agents/schema"
+	"github.com/google/go-cmp/cmp"
+	"github.com/invopop/jsonschema"
 )
 
 func TestReflect(t *testing.T) {
@@ -61,6 +63,64 @@ func TestReflect(t *testing.T) {
 	}
 	if valueSchema.Description != "Nested value" {
 		t.Fatalf("nested description: got = %q, want = %q", valueSchema.Description, "Nested value")
+	}
+}
+
+// describedEnum lists its values and their meanings the way a generated
+// JSONSchemaExtend does.
+type describedEnum string
+
+func (describedEnum) JSONSchemaExtend(s *jsonschema.Schema) {
+	s.Enum = []any{"RED", "GREEN", "UNKNOWN"}
+	s.Extras = map[string]any{
+		schema.EnumDescriptionsKey: []string{"Stop", "Go", ""},
+	}
+}
+
+func TestReflectDescribesEnumValues(t *testing.T) {
+	type sample struct {
+		Described   describedEnum   `json:"described" jsonschema:"description=The light's colour"`
+		Undescribed describedEnum   `json:"undescribed"`
+		List        []describedEnum `json:"list" jsonschema:"description=Colours in order"`
+	}
+
+	got := map[string]any{}
+	for name, prop := range schema.Reflect(&sample{}).Properties.FromOldest() {
+		encoded, err := json.Marshal(prop)
+		if err != nil {
+			t.Fatalf("marshal %s: %v", name, err)
+		}
+		var decoded any
+		if err := json.Unmarshal(encoded, &decoded); err != nil {
+			t.Fatalf("unmarshal %s: %v", name, err)
+		}
+		got[name] = decoded
+	}
+
+	enum := []any{"RED", "GREEN", "UNKNOWN"}
+	want := map[string]any{
+		"described": map[string]any{
+			"type":        "string",
+			"enum":        enum,
+			"description": "The light's colour\n\n- RED: Stop\n- GREEN: Go",
+		},
+		"undescribed": map[string]any{
+			"type":        "string",
+			"enum":        enum,
+			"description": "- RED: Stop\n- GREEN: Go",
+		},
+		"list": map[string]any{
+			"type":        "array",
+			"description": "Colours in order",
+			"items": map[string]any{
+				"type":        "string",
+				"enum":        enum,
+				"description": "- RED: Stop\n- GREEN: Go",
+			},
+		},
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("enum properties (-want +got):\n%s", diff)
 	}
 }
 

@@ -7,6 +7,10 @@ package schema
 
 import "github.com/invopop/jsonschema"
 
+// EnumDescriptionsKey is the schema extension that lists a description for
+// each enum value, in the order of Enum.
+const EnumDescriptionsKey = "x-enum-descriptions"
+
 // Generator wraps jsonschema.Reflector with project defaults.
 type Generator struct {
 	reflector jsonschema.Reflector
@@ -24,9 +28,13 @@ func NewGenerator() *Generator {
 	}
 }
 
-// Reflect returns the JSON schema for the provided value.
+// Reflect returns the JSON schema for the provided value. Each enum value
+// listed in an EnumDescriptionsKey extension is described in its schema's
+// description.
 func (g *Generator) Reflect(v any) *jsonschema.Schema {
-	return g.reflector.Reflect(v)
+	s := g.reflector.Reflect(v)
+	describeEnums(s)
+	return s
 }
 
 // Reflect derives the JSON schema for the provided value using a default generator.

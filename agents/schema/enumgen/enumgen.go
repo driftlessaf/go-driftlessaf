@@ -1,0 +1,219 @@
+/*
+Copyright 2026 Chainguard, Inc.
+SPDX-License-Identifier: Apache-2.0
+*/
+
+package enumgen
+
+import (
+	"bytes"
+	"fmt"
+	"go/ast"
+	"go/build"
+	"go/format"
+	"go/parser"
+	"go/token"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+
+	"chainguard.dev/driftlessaf/agents/schema"
+)
+
+// NotStringLiteralError reports a constant of the enum type whose value is
+// not a string literal, so Generate cannot read the value.
+type NotStringLiteralError struct {
+	Type     string
+	Constant string
+}
+
+func (e *NotStringLiteralError) Error() string {
+	return fmt.Sprintf("constant %s of type %s is not a string literal", e.Constant, e.Type)
+}
+
+// NoConstantsError reports an enum type with no string constants in the
+// package directory.
+type NoConstantsError struct {
+	Type string
+	Dir  string
+}
+
+func (e *NoConstantsError) Error() string {
+	return fmt.Sprintf("no string constants of type %q in %s", e.Type, e.Dir)
+}
+
+// enumValue is one constant of the enum type.
+type enumValue struct {
+	Literal     string
+	Description string
+}
+
+// enum is a string enum type and its constants, in declaration order.
+type enum struct {
+	Package string
+	Type    string
+	Values  []enumValue
+}
+
+// Generate returns the source of a file that declares the JSONSchemaExtend
+// method of typeName, a string type declared in the package in dir. The
+// error is a *NoConstantsError when dir declares no string constants of
+// typeName, and wraps a *NotStringLiteralError when a constant's value is not
+// a string literal.
+func Generate(dir, typeName string) ([]byte, error) {
+	e, err := readEnum(dir, typeName)
+	if err != nil {
+		return nil, err
+	}
+
+	return e.source()
+}
+
+// readEnum collects the string constants of typeName from the non-test Go
+// files that the default build context includes from dir, so a file
+// excluded by a build constraint is not read.
+func readEnum(dir, typeName string) (enum, error) {
+	pkg, err := build.Default.ImportDir(dir, 0)
+	if err != nil {
+		return enum{}, fmt.Errorf("reading the package in %s: %w", dir, err)
+	}
+
+	e := enum{Package: pkg.Name, Type: typeName}
+	fset := token.NewFileSet()
+
+	files := slices.Concat(pkg.GoFiles, pkg.CgoFiles)
+	slices.Sort(files)
+	for _, name := range files {
+		f, err := parser.ParseFile(fset, filepath.Join(dir, name), nil, parser.ParseComments)
+		if err != nil {
+			return enum{}, fmt.Errorf("parsing %s: %w", name, err)
+		}
+
+		values, err := constants(f, typeName)
+		if err != nil {
+			return enum{}, fmt.Errorf("%s: %w", name, err)
+		}
+
+		e.Values = append(e.Values, values...)
+	}
+
+	if len(e.Values) == 0 {
+		return enum{}, &NoConstantsError{Type: typeName, Dir: dir}
+	}
+
+	return e, nil
+}
+
+// constants returns the string constants of typeName declared in f.
+func constants(f *ast.File, typeName string) ([]enumValue, error) {
+	var values []enumValue
+
+	for _, decl := range f.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.CONST {
+			continue
+		}
+
+		for _, spec := range gen.Specs {
+			vs := spec.(*ast.ValueSpec)
+
+			for i, name := range vs.Names {
+				if i >= len(vs.Values) {
+					continue
+				}
+
+				value := vs.Values[i]
+				if !isType(vs.Type, typeName) && !isConversion(value, typeName) {
+					continue
+				}
+
+				lit, ok := stringLiteral(value, typeName)
+				if !ok {
+					return nil, &NotStringLiteralError{Type: typeName, Constant: name.Name}
+				}
+
+				literal, err := strconv.Unquote(lit.Value)
+				if err != nil {
+					return nil, fmt.Errorf("constant %s: %w", name.Name, err)
+				}
+
+				values = append(values, enumValue{Literal: literal, Description: comment(gen, vs)})
+			}
+		}
+	}
+
+	return values, nil
+}
+
+// isType reports whether expr names typeName.
+func isType(expr ast.Expr, typeName string) bool {
+	ident, ok := expr.(*ast.Ident)
+	return ok && ident.Name == typeName
+}
+
+// isConversion reports whether expr converts a value to typeName, as in
+// typeName("value").
+func isConversion(expr ast.Expr, typeName string) bool {
+	call, ok := expr.(*ast.CallExpr)
+	return ok && len(call.Args) == 1 && isType(call.Fun, typeName)
+}
+
+// stringLiteral returns the string literal of a constant's value, written
+// either directly or as a conversion of a literal to typeName.
+func stringLiteral(expr ast.Expr, typeName string) (*ast.BasicLit, bool) {
+	if isConversion(expr, typeName) {
+		expr = expr.(*ast.CallExpr).Args[0]
+	}
+
+	lit, ok := expr.(*ast.BasicLit)
+	return lit, ok && lit.Kind == token.STRING
+}
+
+// comment returns the comment on a constant as one line of text: its doc
+// comment, or else the comment at the end of its line. go/parser attaches
+// the doc comment of a declaration without parentheses to the declaration,
+// not to its value spec.
+func comment(gen *ast.GenDecl, vs *ast.ValueSpec) string {
+	group := vs.Doc
+	if group == nil {
+		group = vs.Comment
+	}
+	if group == nil && !gen.Lparen.IsValid() {
+		group = gen.Doc
+	}
+
+	return strings.Join(strings.Fields(group.Text()), " ")
+}
+
+func (e enum) source() ([]byte, error) {
+	var b bytes.Buffer
+
+	fmt.Fprintf(&b, "// Code generated by enumgen; DO NOT EDIT.\n\n")
+	fmt.Fprintf(&b, "package %s\n\n", e.Package)
+	fmt.Fprintf(&b, "import \"github.com/invopop/jsonschema\"\n\n")
+	fmt.Fprintf(&b, "// JSONSchemaExtend lists the %s values and their descriptions.\n", e.Type)
+	fmt.Fprintf(&b, "func (%s) JSONSchemaExtend(s *jsonschema.Schema) {\n", e.Type)
+
+	fmt.Fprintf(&b, "s.Enum = []any{\n")
+	for _, v := range e.Values {
+		fmt.Fprintf(&b, "%q,\n", v.Literal)
+	}
+	fmt.Fprintf(&b, "}\n\n")
+
+	fmt.Fprintf(&b, "if s.Extras == nil {\ns.Extras = map[string]any{}\n}\n")
+	// The key is written as a literal so that the generated file imports
+	// only invopop, not this module.
+	fmt.Fprintf(&b, "s.Extras[%q] = []string{\n", schema.EnumDescriptionsKey)
+	for _, v := range e.Values {
+		fmt.Fprintf(&b, "%q,\n", v.Description)
+	}
+	fmt.Fprintf(&b, "}\n}\n")
+
+	src, err := format.Source(b.Bytes())
+	if err != nil {
+		return nil, fmt.Errorf("formatting generated source: %w", err)
+	}
+
+	return src, nil
+}
