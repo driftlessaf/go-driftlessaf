@@ -852,9 +852,10 @@ func (lt *LLMTurn[T]) Fail(err error) {
 
 // End ends the turn span and restores the trace context to before the turn.
 // It is idempotent: subsequent calls are no-ops. On the first call, it
-// appends the accumulated RecordedTurn to the parent trace's Turns slice
-// and, when a request payload was recorded and the trace has a spanEmitter
-// configured, emits a per-span CloudEvent for the turn.
+// appends the accumulated RecordedTurn to the parent trace's Turns slice,
+// passes it to the context's TurnSink if any, and, when a request payload was
+// recorded and the trace has a spanEmitter configured, emits a per-span
+// CloudEvent for the turn.
 func (lt *LLMTurn[T]) End() {
 	lt.once.Do(func() {
 		if lt.span != nil {
@@ -867,6 +868,16 @@ func (lt *LLMTurn[T]) End() {
 		emitter := lt.trace.spanEmitter
 		emitCtx := lt.trace.ctx
 		lt.trace.mu.Unlock()
+
+		if sink := turnSinkFrom(emitCtx); sink != nil {
+			if err := sink(emitCtx, lt.trace.ID, lt.record); err != nil {
+				clog.WarnContext(emitCtx, "agent turn sink dropped",
+					"trace_id", lt.trace.ID,
+					"turn_index", lt.record.Index,
+					"error", err.Error(),
+				)
+			}
+		}
 		// Decouple lt.record.Errors from the slice header just appended into
 		// trace.Turns. The contract says "Call before End", but a violation
 		// would otherwise produce capacity-dependent behavior — a post-End
