@@ -495,16 +495,23 @@ Both integration paths expose the same tools:
 
 ### Building an MCP server
 
-Use `mcptool.FromTools` for static tool sets or `mcptool.NewHandler` with a
-`ToolProvider` for dynamic, per-session tools:
+Use `mcpserver.FromTools` for static tool sets, or `mcpserver.NewServer` with a
+`ToolProvider` for per-caller tools, and serve the result over Streamable HTTP
+with `mcpserver.NewHTTPHandler`
+(`chainguard.dev/driftlessaf/agents/toolcall/mcpserver`):
 
 ```go
-handler := mcptool.FromTools("my-rag", tools, authFunc,
-    mcptool.WithTokenVerifier(verifier, &auth.RequireBearerTokenOptions{
+server := mcpserver.FromTools("my-rag", tools)
+handler := mcpserver.NewHTTPHandler(
+    func(*http.Request) *mcp.Server { return server },
+    mcpserver.WithTokenVerifier(verifier, &auth.RequireBearerTokenOptions{
         ResourceMetadataURL: self + "/.well-known/oauth-protected-resource",
     }),
 )
 ```
+
+`mcpserver.WithAuthMiddleware` adds checks a single verifier cannot express,
+such as a token audience derived from the request path.
 
 ### Multi-corpus configuration
 
