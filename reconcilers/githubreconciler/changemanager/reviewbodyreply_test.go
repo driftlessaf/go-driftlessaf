@@ -22,9 +22,12 @@ func TestReviewBodyReplySessionLifecycle(t *testing.T) {
 	for _, tc := range []struct {
 		name                                                               string
 		enabled, failedPost, failedRun, committed, paginated, historyLimit bool
+		reviewBot, draft                                                   bool
 	}{
 		{name: "default remains thread only"},
 		{name: "refutation without code changes", enabled: true},
+		{name: "reviewer body evidence on partial draft", enabled: true, reviewBot: true, draft: true},
+		{name: "reviewer body evidence on completed run", enabled: true, reviewBot: true, committed: true},
 		{name: "history limit keeps other repair available", enabled: true, historyLimit: true},
 		{name: "refutation beyond newest page", enabled: true, paginated: true},
 		{name: "refutation alongside a change", enabled: true, committed: true},
@@ -34,6 +37,9 @@ func TestReviewBodyReplySessionLifecycle(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			const identifier = "review-body:5"
 			review := gqlReviewBodyNode{DatabaseId: 5, Body: "The response body is never closed.", Url: "https://github.com/o/r/pull/7#pullrequestreview-5"}
+			if tc.reviewBot {
+				review.Body = "**reviewer/go** · Commented\n\n" + review.Body
+			}
 			var comments []map[string]any
 			var posted []string
 			conversationReads := 0
@@ -66,6 +72,9 @@ func TestReviewBodyReplySessionLifecycle(t *testing.T) {
 				case strings.Contains(q.Query, "pullRequests("):
 					body, _ := json.Marshal(review.Body)
 					node := fmt.Sprintf(`{"databaseId":5,"author":{"__typename":"User","login":"reviewer"},"authorAssociation":"MEMBER","state":"COMMENTED","body":%s,"url":%q,"commit":{"oid":"abc123"},"comments":{"totalCount":0}}`, body, review.Url)
+					if tc.reviewBot {
+						node = strings.Replace(node, `"__typename":"User","login":"reviewer"`, `"__typename":"Bot","login":"checks"`, 1)
+					}
 					response := strings.Replace(conversationPRInfoJSON, `"reviews":{"nodes":[]}`, `"reviews":{"nodes":[`+node+`]}`, 1)
 					if tc.historyLimit {
 						response = strings.Replace(response, `"reviewThreads":{"nodes":[]}`, `"reviewThreads":{"nodes":[{"id":"PRRT_other","path":"a.go","line":1,"comments":{"nodes":[{"author":{"__typename":"User","login":"reviewer"},"authorAssociation":"MEMBER","body":"Handle the error."}]}}]}`, 1)
@@ -95,6 +104,9 @@ func TestReviewBodyReplySessionLifecycle(t *testing.T) {
 			var opts []Option[testData]
 			if tc.enabled {
 				opts = append(opts, WithReviewBodyReplies[testData](), WithCombinedFindingResolution[testData]())
+			}
+			if tc.reviewBot {
+				opts = append(opts, WithTrustedReviewAuthors[testData]("checks[bot]"), WithReviewerOwnedCompletion[testData]("o", "r", "checks[bot]"))
 			}
 			cm, err := New[testData]("test-bot", template.Must(template.New("t").Parse("t")), template.Must(template.New("b").Parse("b")), opts...)
 			if err != nil {
@@ -155,6 +167,9 @@ func TestReviewBodyReplySessionLifecycle(t *testing.T) {
 			}
 			if tc.failedRun {
 				s.dropThreadActions(t.Context())
+			}
+			if tc.draft {
+				s.PublishAsDraft("The run stopped before verification completed.")
 			}
 			unposted := s.flushThreadActions(t.Context(), tc.committed)
 			if want := tc.failedPost; (unposted == 1) != want {

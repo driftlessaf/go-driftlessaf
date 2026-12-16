@@ -6,6 +6,7 @@ SPDX-License-Identifier: Apache-2.0
 package changemanager
 
 import (
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -62,28 +63,39 @@ func TestResolveWithReplyPublication(t *testing.T) {
 }
 
 func TestResolveWithReplyConcurrentRetries(t *testing.T) {
-	rec := &mutationRecorder{threads: []string{"PRRT_a"}}
-	s := &Session[testData]{manager: &CM[testData]{findingReplies: true, combinedFindingResolution: true}, gqlClient: newTestGraphQLClient(t, recordMutations(rec)), findings: []callbacks.Finding{{Kind: callbacks.FindingKindReview, Identifier: "PRRT_a"}}}
-	cb := s.FindingCallbacks()
-	var wg sync.WaitGroup
-	t.Cleanup(wg.Wait)
-	errs := make(chan error, 16)
-	for range 16 {
-		wg.Go(func() { errs <- cb.ResolveWithReply(t.Context(), "PRRT_a", "Fixed the bound.") })
-	}
-	wg.Wait()
-	close(errs)
-	for err := range errs {
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	if len(rec.calls) != 0 {
-		t.Fatalf("mutations before publication: %v", rec.calls)
-	}
-	s.flushThreadActions(t.Context(), true)
-	if want := []string{"reply:PRRT_a", "resolve:PRRT_a"}; !slices.Equal(rec.calls, want) {
-		t.Errorf("mutations: got = %v, want %v", rec.calls, want)
+	for _, owned := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reviewer owned %t", owned), func(t *testing.T) {
+			rec := &mutationRecorder{threads: []string{"PRRT_a"}}
+			s := &Session[testData]{manager: &CM[testData]{findingReplies: true, combinedFindingResolution: true}, gqlClient: newTestGraphQLClient(t, recordMutations(rec)), findings: []callbacks.Finding{{Kind: callbacks.FindingKindReview, Identifier: "PRRT_a"}}}
+			if owned {
+				s.reviewerOwnedThreads = map[string]struct{}{"PRRT_a": {}}
+			}
+			cb := s.FindingCallbacks()
+			var wg sync.WaitGroup
+			t.Cleanup(wg.Wait)
+			errs := make(chan error, 16)
+			for range 16 {
+				wg.Go(func() { errs <- cb.ResolveWithReply(t.Context(), "PRRT_a", "Fixed the bound.") })
+			}
+			wg.Wait()
+			close(errs)
+			for err := range errs {
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if len(rec.calls) != 0 {
+				t.Fatalf("mutations before publication: got = %v, want none", rec.calls)
+			}
+			s.flushThreadActions(t.Context(), true)
+			want := []string{"reply:PRRT_a"}
+			if !owned {
+				want = append(want, "resolve:PRRT_a")
+			}
+			if !slices.Equal(rec.calls, want) {
+				t.Errorf("mutations: got = %v, want %v", rec.calls, want)
+			}
+		})
 	}
 }
 

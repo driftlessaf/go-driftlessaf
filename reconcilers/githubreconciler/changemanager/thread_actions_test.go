@@ -233,10 +233,14 @@ func TestUpsertAppliesThreadActionsByOutcome(t *testing.T) {
 	tests := []struct {
 		name      string
 		draft     bool
+		owned     bool
 		makeErr   error
 		wantCalls []string
 		wantErrIs error
 	}{
+		{name: "reviewer-owned pushed change publishes evidence", owned: true, wantCalls: []string{"reply:PRRT_a"}},
+		{name: "reviewer-owned partial draft drops evidence", owned: true, draft: true},
+		{name: "reviewer-owned no-change run publishes evidence", owned: true, makeErr: ErrNoChanges, wantErrIs: ErrNoChanges, wantCalls: []string{"reply:PRRT_a"}},
 		{name: "pushed change applies the reply and the resolution", wantCalls: []string{"reply:PRRT_a", "resolve:PRRT_a"}},
 		{name: "partial change published as a draft drops a fix claim and its resolution", draft: true},
 		{name: "no change drops a fix claim and its resolution", makeErr: ErrNoChanges, wantErrIs: ErrNoChanges},
@@ -272,6 +276,9 @@ func TestUpsertAppliesThreadActionsByOutcome(t *testing.T) {
 				branchName: "test-bot/pkg",
 				ref:        "main",
 				findings:   []callbacks.Finding{{Kind: callbacks.FindingKindReview, Identifier: "PRRT_a"}},
+			}
+			if tc.owned {
+				session.reviewerOwnedThreads = map[string]struct{}{"PRRT_a": {}}
 			}
 			if tc.draft {
 				session.PublishAsDraft("The run stopped before the agent finished.")

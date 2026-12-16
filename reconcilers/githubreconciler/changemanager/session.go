@@ -106,6 +106,7 @@ type Session[T any] struct {
 	// still owes a response. HasUnresolvedReviews consults it so a thread the bot
 	// has already answered does not renew the commit budget.
 	reviewThreadsAwaitingReply map[string]struct{}
+	reviewerOwnedThreads       map[string]struct{}
 
 	// conversationByID holds the pull request's conversation comments by finding
 	// identifier, so a queued reply can link and quote the comment it answers.
@@ -1244,6 +1245,8 @@ func (s *Session[T]) findingByID(kind callbacks.FindingKind, identifier string) 
 // carries its disposition or does not happen (see flushThreadActions), and the
 // refusal tells the agent to post one rather than dropping its resolution at
 // the flush.
+// WithReviewerOwnedCompletion turns matching resolution requests into evidence
+// replies; the originating reviewer retains completion authority.
 func (s *Session[T]) FindingCallbacks() callbacks.FindingCallbacks {
 	// Built on the reconciler goroutine before any tool runs, so the lazy
 	// creation is not racing the tool calls that use the queue.
@@ -1291,7 +1294,9 @@ func (s *Session[T]) FindingCallbacks() callbacks.FindingCallbacks {
 			if s.repliesEnabled() && !s.threads.hasReply(identifier) {
 				return errors.New("reply to the finding before resolving it: a thread is resolved only once a reply states its disposition")
 			}
-			s.threads.addResolve(identifier)
+			if _, owned := s.reviewerOwnedThreads[identifier]; !owned {
+				s.threads.addResolve(identifier)
+			}
 			return nil
 		},
 	}
@@ -1305,7 +1310,8 @@ func (s *Session[T]) FindingCallbacks() callbacks.FindingCallbacks {
 			if body == "" {
 				return errors.New("empty reply body")
 			}
-			s.threads.addResolvedReply(identifier, body)
+			_, owned := s.reviewerOwnedThreads[identifier]
+			s.threads.addDisposition(identifier, body, !owned)
 			return nil
 		}
 	}
@@ -1377,17 +1383,17 @@ func (q *threadActions) addReply(threadID, body string) {
 	q.replies = append(q.replies, threadReply{threadID: threadID, body: body})
 }
 
-// addResolvedReply records both actions under one lock, so concurrent calls
+// addDisposition records both actions under one lock, so concurrent calls
 // cannot observe a resolution without its disposition. Identical retries keep
-// one reply and one resolution.
-func (q *threadActions) addResolvedReply(threadID, body string) {
+// one reply and, when requested, one resolution.
+func (q *threadActions) addDisposition(threadID, body string, resolve bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	reply := threadReply{threadID: threadID, body: body}
 	if !slices.Contains(q.replies, reply) {
 		q.replies = append(q.replies, reply)
 	}
-	if !slices.Contains(q.resolves, threadID) {
+	if resolve && !slices.Contains(q.resolves, threadID) {
 		q.resolves = append(q.resolves, threadID)
 	}
 }
@@ -1486,6 +1492,9 @@ func (s *Session[T]) BeginThreadActionScope() (discard func()) {
 // offered again on the next run.
 func (s *Session[T]) flushThreadActions(ctx context.Context, committed bool) (unposted int) {
 	replies, resolves := s.threads.take()
+	if s.draftNote != "" {
+		replies = slices.DeleteFunc(replies, func(r threadReply) bool { _, owned := s.reviewerOwnedThreads[r.threadID]; return owned })
+	}
 	replies, unposted = s.postCommentReplies(ctx, replies)
 	if len(replies) == 0 && len(resolves) == 0 {
 		return unposted

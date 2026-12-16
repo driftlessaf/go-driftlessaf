@@ -455,6 +455,7 @@ type CM[T any] struct {
 	findingReplies                bool
 	reviewBodyReplies             bool
 	combinedFindingResolution     bool
+	reviewerCompletion            *reviewerCompletion
 	maxCommits                    int
 	excludeMergeCommitsFromBudget bool
 	dynamicCommitBudget           bool
@@ -890,6 +891,7 @@ func (cm *CM[T]) NewSession(
 		meta          metadata
 
 		awaitingReviewThreads map[string]struct{}
+		reviewerOwnedThreads  map[string]struct{}
 		conversationByID      map[string]gqlConversationComment
 		reviewBodyByID        map[string]gqlReviewBodyNode
 		reviewBodies          *reviewBodyReader
@@ -971,6 +973,7 @@ func (cm *CM[T]) NewSession(
 		// The reader is always kept so findings can be identified by their
 		// full text; only the logs callback is gated on fullReviewBodyLogs.
 		reviewBodies = newReviewBodyReader(pr.Reviews)
+		reviewerOwnedThreads = cm.reviewerCompletion.threads(owner, repo, pr.ReviewThreads)
 		threadFindings, awaiting := collectThreadFindings(ctx, pr.ReviewThreads, cm.trustedReviewAuthors, threadReplyMarker(cm.identity), reviewBodies)
 		findings = append(findings, threadFindings...)
 		awaitingReviewThreads = awaiting
@@ -1050,6 +1053,7 @@ func (cm *CM[T]) NewSession(
 		meta:          meta,
 
 		reviewThreadsAwaitingReply: awaitingReviewThreads,
+		reviewerOwnedThreads:       reviewerOwnedThreads,
 		conversationByID:           conversationByID,
 		reviewBodyByID:             reviewBodyByID,
 		reviewBodies:               reviewBodies,
