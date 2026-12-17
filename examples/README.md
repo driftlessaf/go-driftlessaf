@@ -16,6 +16,9 @@ Examples demonstrating the DriftlessAF reconciler pattern for GitHub automation.
 - **[github-path-modernizer/](./github-path-modernizer/)** — Path-based agent, built on
   `metapathreconciler`, that runs the Go modernize analysis suite and produces PRs with
   AI-applied fixes.
+- **[mcp-tools/](./mcp-tools/)** — An agent that calls a remote MCP server's tools through
+  `mcpclient`, and the server it calls, built with `mcpserver.NewHTTPHandler` and a Bearer
+  token verifier.
 
 Shared library:
 

@@ -475,9 +475,10 @@ to the configured server's origin.
 
 **Authentication layers:**
 
-1. **MCP clients -> Cloud Run**: Chainguard OIDC token via OAuth 2.0 protected
-   resource flow. The server advertises its issuer at
-   `/.well-known/oauth-protected-resource`.
+1. **MCP clients -> Cloud Run**: a Bearer token, which the server checks with
+   the verifier given to `mcpserver.WithTokenVerifier`. The server advertises
+   the token's authorization server at `/.well-known/oauth-protected-resource`,
+   and clients get a token through the OAuth 2.0 flow.
 2. **Cloud Run -> Matching Engine**: GCP service account credentials (ADC,
    automatic on Cloud Run). Only the service account with `roles/aiplatform.user`
    can query the index.
@@ -491,7 +492,7 @@ to the configured server's origin.
 | External clients (Claude Code) | No | Yes |
 | Multiple teams, same project | Yes | Not needed |
 | Network latency | None (in-process) | HTTP round trip |
-| Auth complexity | GCP ADC only | OIDC + GCP ADC |
+| Auth complexity | GCP ADC only | Bearer token + GCP ADC |
 | Deployment | Part of agent binary | Separate Cloud Run service |
 
 ### Tools exposed

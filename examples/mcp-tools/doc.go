@@ -1,0 +1,22 @@
+/*
+Copyright 2026 Chainguard, Inc.
+SPDX-License-Identifier: Apache-2.0
+*/
+
+// Package mcptools shows an agent that calls the tools of a remote Model
+// Context Protocol (MCP) server, and the server it calls.
+//
+// The server, [NewHandler], serves a small glossary as two MCP tools over the
+// Streamable HTTP transport with [mcpserver.NewHTTPHandler]. It admits only
+// requests that carry a Bearer token its verifier accepts.
+// [StaticTokenVerifier] is a stand-in verifier that accepts one shared token.
+//
+// The agent, [NewAgent], answers a [Question] with those tools.
+// [NewCallbacks] points [mcpclient] at the server: it registers only the two
+// tools the agent expects, caps the size of their results, and sends the
+// token only to that server. [CheckTools] fails unless the server offers both
+// tools.
+//
+// The cmd/server and cmd/agent programs run the two parts. The package tests
+// run them together in one process, with no model and no network.
+package mcptools
