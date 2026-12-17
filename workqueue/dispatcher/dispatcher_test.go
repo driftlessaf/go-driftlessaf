@@ -6,9 +6,12 @@ SPDX-License-Identifier: Apache-2.0
 package dispatcher
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"strconv"
 	"strings"
@@ -18,6 +21,7 @@ import (
 	"time"
 
 	"chainguard.dev/driftlessaf/workqueue"
+	"github.com/chainguard-dev/clog"
 	"github.com/google/go-cmp/cmp"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -306,6 +310,71 @@ func TestHandleAsync_LaunchesNewWork(t *testing.T) {
 	}
 	if next.complete != 1 {
 		t.Errorf("Complete calls: got = %d, want = 1", next.complete)
+	}
+}
+
+// TestHandleAsync_LogsSucceededCallbacks pins the Info record a cutover probe
+// counts (regional-go-reconciler's check_dispatcher_cutover.py): "Launched"
+// counts a slot whose claim was lost, so only this line shows that a callback
+// reached the reconciler and succeeded.
+func TestHandleAsync_LogsSucceededCallbacks(t *testing.T) {
+	tests := []struct {
+		name string
+		keys []workqueue.QueuedKey
+		want string
+	}{{
+		name: "a success, a requeue request, keys to queue, a failure and a lost claim",
+		keys: []workqueue.QueuedKey{
+			&mockKey{name: "ok"},
+			&mockKey{name: "requeue"},
+			&mockKey{name: "queue"},
+			&mockKey{name: "fail"},
+			&mockKey{name: "lost", startErr: workqueue.ErrClaimLost},
+		},
+		want: "Finished 4 claimed keys: 3 callbacks succeeded",
+	}, {
+		name: "only a lost claim",
+		keys: []workqueue.QueuedKey{&mockKey{name: "lost", startErr: workqueue.ErrClaimLost}},
+	}}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			ctx := clog.WithLogger(t.Context(), clog.New(slog.NewJSONHandler(&buf, nil)))
+			q := &mockQueue{next: tc.keys}
+			future := HandleAsync(ctx, q, len(tc.keys), 0, func(_ context.Context, key string, _ workqueue.Options) error {
+				switch key {
+				case "requeue":
+					return workqueue.RequeueAfter(time.Minute)
+				case "queue":
+					// Handing keys back is a success: the probe would read it
+					// as a failed callback otherwise.
+					return workqueue.QueueKeys(workqueue.QueueKey{Key: "follow-up"})
+				case "fail":
+					return errors.New("denied")
+				}
+				return nil
+			}, 0)
+			if err := future(); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			var got []string
+			for line := range strings.SplitSeq(strings.TrimSpace(buf.String()), "\n") {
+				var rec struct{ Msg string }
+				if err := json.Unmarshal([]byte(line), &rec); err != nil {
+					t.Fatalf("log line %q: %v", line, err)
+				}
+				if strings.HasPrefix(rec.Msg, "Finished ") {
+					got = append(got, rec.Msg)
+				}
+			}
+			var want []string
+			if tc.want != "" {
+				want = []string{tc.want}
+			}
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Errorf("summary (-want, +got):\n%s", diff)
+			}
+		})
 	}
 }
 

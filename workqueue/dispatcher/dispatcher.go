@@ -252,6 +252,9 @@ func handleAsync(ctx context.Context, wq workqueue.Interface, concurrency, batch
 
 	var claims sync.WaitGroup
 	var claimed atomic.Int64
+	// Callbacks that returned success, a requeue request or keys to queue: the
+	// reconciler took the key. Launched counts slots, before any claim.
+	var succeeded atomic.Int64
 	for launched < launchLimit {
 		nextKey, ok := nextCandidate()
 		if !ok {
@@ -295,6 +298,9 @@ func handleAsync(ctx context.Context, wq workqueue.Interface, concurrency, batch
 			err = f(attemptCtx, oip.Name(), workqueue.Options{
 				Priority: oip.Priority(),
 			})
+			if _, _, requeue := workqueue.GetRequeueOptions(err); err == nil || requeue || len(workqueue.GetQueueKeys(err)) > 0 {
+				succeeded.Add(1)
+			}
 
 			// Use context.WithoutCancel for all cleanup operations to ensure they
 			// complete even if the parent context is canceled (e.g., SIGTERM).
@@ -500,6 +506,11 @@ func handleAsync(ctx context.Context, wq workqueue.Interface, concurrency, batch
 	future = func() error {
 		err := eg.Wait()
 		cfg.errors.drain()
+		// The only Info record of a callback that worked: a failed one logs a
+		// warning, a success nothing, and a slot's lost claim only at Debug.
+		if n := claimed.Load(); n > 0 {
+			clog.InfoContextf(ctx, "Finished %d claimed keys: %d callbacks succeeded", n, succeeded.Load())
+		}
 		return err
 	}
 	// The batch cap, not the slots or the queue, ended the pass when slots
