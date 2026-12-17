@@ -38,6 +38,23 @@ func TestExtractParameters(t *testing.T) {
 		schema:    nil,
 		wantCount: 0,
 	}, {
+		name: "null property schema skipped",
+		schema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"broken": nil,
+				"query":  map[string]any{"type": "string"},
+			},
+		},
+		wantCount: 1,
+		wantParams: map[string]toolcall.Parameter{
+			"query": {Name: "query", Type: "string"},
+		},
+	}, {
+		name:      "null property schema in raw JSON skipped",
+		schema:    json.RawMessage(`{"type":"object","properties":{"broken":null}}`),
+		wantCount: 0,
+	}, {
 		name: "basic parameters",
 		schema: map[string]any{
 			"type": "object",
@@ -729,6 +746,19 @@ func TestCallToolResultToMap(t *testing.T) {
 			IsError: true,
 		},
 		want: map[string]any{"content": []string{"permission denied"}, "error": true},
+	}, {
+		name: "error result whose text is null",
+		result: &mcp.CallToolResult{
+			Content: []mcp.Content{&mcp.TextContent{Text: "null"}},
+			IsError: true,
+		},
+		want: map[string]any{"content": []string{"null"}, "error": true},
+	}, {
+		name: "text null",
+		result: &mcp.CallToolResult{
+			Content: []mcp.Content{&mcp.TextContent{Text: "null"}},
+		},
+		want: map[string]any{"content": []string{"null"}},
 	}, {
 		name: "plain text content",
 		result: &mcp.CallToolResult{

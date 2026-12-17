@@ -13,6 +13,8 @@ SPDX-License-Identifier: Apache-2.0
 // with Type "http" (Streamable HTTP) are supported. [LoadConfig] reads an
 // .mcp.json file, and a Config decodes from an environment variable through
 // its EnvDecode method; both refuse a server URL that does not use https.
+// [Connect] does not check the scheme. A caller that builds a [ServerConfig]
+// itself checks it when the network path to the server is not private.
 //
 // No network connections are made until the provider's Tools method is called.
 // At that point, the provider connects to each configured MCP server, lists

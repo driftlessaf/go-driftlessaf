@@ -792,6 +792,38 @@ func TestAllowlistRefusesUnlistedTools(t *testing.T) {
 	}
 }
 
+// TestProviderSkipsNullPropertySchema lists a tool whose input schema has a
+// null property through a live server, so it also checks that go-sdk passes
+// such a listing on to the provider.
+func TestProviderSkipsNullPropertySchema(t *testing.T) {
+	server := mcp.NewServer(&mcp.Implementation{Name: "null-schema", Version: "0.1.0"}, nil)
+	server.AddTool(&mcp.Tool{
+		Name:        "lookup",
+		InputSchema: json.RawMessage(`{"type":"object","properties":{"broken":null,"query":{"type":"string"}}}`),
+	}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "{}"}}}, nil
+	})
+	ts := httptest.NewServer(streamable(server))
+	t.Cleanup(ts.Close)
+
+	cfg := Config{MCPServers: map[string]ServerConfig{"srv": {Type: "http", URL: ts.URL + "/"}}}
+	tools, err := NewProvider(toolcall.NewEmptyToolsProvider[any]()).Tools(t.Context(), NewTools(toolcall.EmptyTools{}, cfg))
+	if err != nil {
+		t.Fatalf("Tools: %v", err)
+	}
+	tool, ok := tools["srv__lookup"]
+	if !ok {
+		t.Fatalf("srv__lookup not registered; got %v", slices.Sorted(maps.Keys(tools)))
+	}
+	var got []string
+	for _, p := range tool.Def.Parameters {
+		got = append(got, p.Name)
+	}
+	if diff := cmp.Diff([]string{"query"}, got); diff != "" {
+		t.Errorf("parameters (-want, +got):\n%s", diff)
+	}
+}
+
 // staticProvider is a base ToolProvider that returns a copy of its tools.
 type staticProvider map[string]toolcall.Tool[any]
 

@@ -275,6 +275,11 @@ func allowedTools(offered []*mcp.Tool, allow []string) (kept []*mcp.Tool, skippe
 // Connect refuses a ServerConfig whose Type is not "http". It does not apply
 // sc.Tools or sc.MaxResultBytes, which govern the tools NewProvider
 // registers. The caller closes the session.
+//
+// Connect accepts a plain http URL, and auth then sends its credentials in
+// plain text. [LoadConfig] and [Config.EnvDecode] refuse a URL that does not
+// use https. A caller that builds a ServerConfig itself checks the scheme,
+// unless the network path to the server is private.
 func Connect(ctx context.Context, name string, sc ServerConfig, auth Authenticator) (*mcp.ClientSession, error) {
 	if sc.Type != "http" {
 		return nil, fmt.Errorf("server %q: transport type %q is not supported, only \"http\"", name, sc.Type)
@@ -849,7 +854,8 @@ func callToolResultToMap(result *mcp.CallToolResult) map[string]any {
 	// If there's a single text content that looks like JSON, parse it.
 	if len(texts) == 1 {
 		var parsed map[string]any
-		if err := json.Unmarshal([]byte(texts[0]), &parsed); err == nil {
+		// A text of null parses without error into a nil map.
+		if err := json.Unmarshal([]byte(texts[0]), &parsed); err == nil && parsed != nil {
 			if result.IsError && !hasErrorValue(parsed["error"]) {
 				parsed["error"] = true
 			}
@@ -883,10 +889,11 @@ func hasErrorValue(v any) bool {
 }
 
 // toStringMap attempts to interpret v as a map[string]any, handling both
-// direct map types and JSON re-encoding for other map-like types.
+// direct map types and JSON re-encoding for other map-like types. It reports
+// false for nil and for a JSON null.
 func toStringMap(v any) (map[string]any, bool) {
 	if m, ok := v.(map[string]any); ok {
-		return m, true
+		return m, m != nil
 	}
 	// Handle json.RawMessage or other types by round-tripping through JSON.
 	data, err := json.Marshal(v)
@@ -897,5 +904,5 @@ func toStringMap(v any) (map[string]any, bool) {
 	if err := json.Unmarshal(data, &m); err != nil {
 		return nil, false
 	}
-	return m, true
+	return m, m != nil
 }
