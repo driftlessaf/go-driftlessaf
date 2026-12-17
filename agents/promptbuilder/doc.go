@@ -155,6 +155,11 @@ default. It also returns a Variant naming the selector that won each slot.
 *Prompt implements the same Resolver interface, resolving to itself with the
 empty Variant on every model.
 
+DefaultSlots wraps a Resolver so that every slot takes its default on every
+model, for measuring an overlay against the base on the same model. It
+returns a *Prompt or a Resolver it already wrapped unchanged, and its Resolve
+fails for a Resolver type whose defaults it cannot see.
+
 Text outside the slots is fixed. Keep safety and data-handling instructions
 there, so that no overlay can remove them, even when one slot holds the
 whole body of the prompt. Put a slot on its own line, apart from that text,

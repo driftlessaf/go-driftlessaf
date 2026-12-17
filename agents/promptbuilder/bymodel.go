@@ -233,16 +233,22 @@ func noPlaceholders(text string) error {
 // an overlay names that exact id: NewByModel accepts any canonical id as a
 // ModelID.
 func (b *ByModel) Resolve(logicalModel string) (*Prompt, Variant, error) {
+	info := model.Resolve(logicalModel)
+	return b.resolve(logicalModel, []Selector{
+		ModelID(model.CanonicalID(logicalModel)),
+		Profile(info.PromptProfile),
+		Backend(info.Backend),
+	})
+}
+
+// resolve binds each slot to its overlay at the first of candidates that has
+// one, or to its default. With no candidates, every slot takes its default.
+// logicalModel only labels errors.
+func (b *ByModel) resolve(logicalModel string, candidates []Selector) (*Prompt, Variant, error) {
 	// ByModel is exported, so a caller can declare one without NewByModel.
 	// Fail here rather than return a nil prompt that panics at Build.
 	if b == nil || b.base == nil {
 		return nil, "", errors.New("promptbuilder: ByModel was not built with NewByModel")
-	}
-	info := model.Resolve(logicalModel)
-	candidates := []Selector{
-		ModelID(model.CanonicalID(logicalModel)),
-		Profile(info.PromptProfile),
-		Backend(info.Backend),
 	}
 	p := b.base
 	names := slices.Sorted(maps.Keys(b.defaults))
@@ -265,6 +271,50 @@ func (b *ByModel) Resolve(logicalModel string) (*Prompt, Variant, error) {
 	}
 	return p, Variant(strings.Join(parts, ";")), nil
 }
+
+// DefaultSlots returns a Resolver that resolves r with every slot at its
+// default, whatever logical model it is given. It is for measuring an overlay
+// against the base on the same model: one run resolves r, the other
+// DefaultSlots(r).
+//
+// For a *ByModel, the result gives the prompt and Variant that the ByModel
+// gives a model no overlay matches: every slot holds its default and is
+// recorded as "slot=default". A *Prompt has no slots, so DefaultSlots returns
+// it unchanged. For any other Resolver, including nil, the result's Resolve
+// returns an error: DefaultSlots cannot see that resolver's defaults, and must
+// not let it resolve overlays in a run that claims to use the base.
+//
+// A Resolver that DefaultSlots returned is returned unchanged, so wrapping
+// twice resolves, or fails with the same error, as wrapping once.
+func DefaultSlots(r Resolver) Resolver {
+	switch r := r.(type) {
+	case *Prompt:
+		return r
+	case *ByModel:
+		return defaultSlots{b: r}
+	case defaultSlots:
+		return r
+	case unresolvable:
+		return r
+	case nil:
+		return unresolvable{err: errors.New("promptbuilder: DefaultSlots: the Resolver is nil")}
+	default:
+		return unresolvable{err: fmt.Errorf("promptbuilder: DefaultSlots: cannot see the slot defaults of a %T; only *ByModel and *Prompt are supported", r)}
+	}
+}
+
+// defaultSlots resolves a ByModel with no candidates, so every slot takes its
+// default.
+type defaultSlots struct{ b *ByModel }
+
+func (d defaultSlots) Resolve(logicalModel string) (*Prompt, Variant, error) {
+	return d.b.resolve(logicalModel, nil)
+}
+
+// unresolvable is a Resolver that always returns err.
+type unresolvable struct{ err error }
+
+func (u unresolvable) Resolve(string) (*Prompt, Variant, error) { return nil, "", u.err }
 
 // Overlays returns the slot and selector of every overlay, sorted by slot and
 // then selector.
