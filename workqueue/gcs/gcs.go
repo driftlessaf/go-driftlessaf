@@ -1100,7 +1100,6 @@ func (o *inProgressKey) Complete(ctx context.Context) error {
 	// Best-effort delete of the dead-letter object, if it exists.
 	if err := o.client.Object(o.deadLetterKey()).Delete(ctx); err != nil {
 		if !errors.Is(err, storage.ErrObjectNotExist) {
-			workqueue.ReportMutationError(ctx, err)
 			clog.WarnContextf(ctx, "Complete: failed to delete dead-letter object for key %q: %v",
 				strings.TrimPrefix(o.attrs.Name, inProgressPrefix), err)
 		}
@@ -1551,9 +1550,6 @@ func (q *queuedKey) Start(ctx context.Context) (workqueue.OwnedInProgressKey, er
 		// on the next Enumerate when Start is called again, which will
 		// fail the copy (DoesNotExist precondition) and the key will be
 		// processed a second time as a result.
-		if !lostOwnership(err) {
-			workqueue.ReportMutationError(ctx, err)
-		}
 		clog.WarnContextf(ctx, "Failed to delete queued object %q after starting: %v (key will be processed multiple times)", srcObject, err)
 	}
 
