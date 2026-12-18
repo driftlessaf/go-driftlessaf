@@ -452,6 +452,56 @@ func TestParseSummary(t *testing.T) {
 	}
 }
 
+func TestParseSummaryVersion(t *testing.T) {
+	tests := []struct {
+		name    string
+		version string
+		want    int
+		wantErr string
+	}{{
+		name: "a summary written before the version existed reads as version 1",
+		want: 1,
+	}, {
+		name:    "an explicit zero reads as version 1",
+		version: `"schema_version":0,`,
+		want:    1,
+	}, {
+		name:    "version 1",
+		version: `"schema_version":1,`,
+		want:    1,
+	}, {
+		name:    "a newer version is rejected",
+		version: `"schema_version":2,`,
+		wantErr: "schema version 2 is not supported",
+	}, {
+		name:    "a negative version is rejected",
+		version: `"schema_version":-1,`,
+		wantErr: "schema version -1 is not supported",
+	}, {
+		name:    "a version that is not a number is rejected",
+		version: `"schema_version":"1",`,
+		wantErr: "decode eval summary",
+	}}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			in := `{` + tc.version + `"experiment":"reviewer-eval","cases":[],"means":{"no-errors":1.0}}`
+			s, err := ParseSummary([]byte(in))
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("ParseSummary: got err = %v, want one containing %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ParseSummary: %v", err)
+			}
+			if s.SchemaVersion != tc.want {
+				t.Errorf("SchemaVersion: got = %d, want = %d", s.SchemaVersion, tc.want)
+			}
+		})
+	}
+}
+
 // ParseSummary must read the file backend's nested comments map, keyed case name
 // then scorer name.
 func TestParseSummaryComments(t *testing.T) {

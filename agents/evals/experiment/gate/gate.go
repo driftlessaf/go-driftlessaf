@@ -19,11 +19,21 @@ import (
 	"chainguard.dev/driftlessaf/agents/evals/experiment/stats"
 )
 
+// SummaryVersion is the newest summary schema_version the gate reads.
+// [ParseSummary] reads a summary without one as version 1 and rejects any other
+// version, because the gate may misread a format it does not know. Teach the
+// gate a new version before any runner writes it: a gate built from an older
+// revision than the runner rejects the newer summary.
+const SummaryVersion = 1
+
 // Summary is the eval summary shape the gate reads.
 type Summary struct {
-	Experiment string             `json:"experiment"`
-	Timestamp  string             `json:"timestamp"`
-	Means      map[string]float64 `json:"means"`
+	// SchemaVersion is the summary's format version. ParseSummary sets it to
+	// SummaryVersion when the summary has none.
+	SchemaVersion int                `json:"schema_version,omitempty"`
+	Experiment    string             `json:"experiment"`
+	Timestamp     string             `json:"timestamp"`
+	Means         map[string]float64 `json:"means"`
 	// Cases carries the per-case scorer results, used to count how many cases
 	// each scorer actually scored for the min_cases guardrail.
 	Cases []SummaryCase `json:"cases"`
@@ -91,12 +101,16 @@ func (s Summary) scorerComments() map[string][]CaseComment {
 	return byScorer
 }
 
-// ParseSummary decodes a file-adapter eval summary and validates it carries
-// per-scorer means.
+// ParseSummary decodes an eval summary, such as one the file sink wrote, and
+// validates that it is a version the gate reads and carries per-scorer means.
 func ParseSummary(data []byte) (Summary, error) {
 	var s Summary
 	if err := json.Unmarshal(data, &s); err != nil {
 		return Summary{}, fmt.Errorf("decode eval summary: %w", err)
+	}
+	s.SchemaVersion = cmp.Or(s.SchemaVersion, SummaryVersion)
+	if s.SchemaVersion != SummaryVersion {
+		return Summary{}, fmt.Errorf("eval summary schema version %d is not supported, want %d", s.SchemaVersion, SummaryVersion)
 	}
 	if len(s.Means) == 0 {
 		return Summary{}, fmt.Errorf("eval summary has no scorer means")
