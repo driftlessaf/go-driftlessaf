@@ -49,6 +49,18 @@ SPDX-License-Identifier: Apache-2.0
 // MCP request reaches a host the configuration does not name, such as a
 // loopback or cloud metadata address.
 //
+// # Tracing
+//
+// Each tool call records an execute_tool span through
+// [agenttrace.Trace.StartToolCall], with the attributes that the
+// OpenTelemetry semantic conventions for MCP (semantic-conventions-genai
+// v0.1.0) define: mcp.method.name, mcp.protocol.version, server.address,
+// server.port, network.transport and network.protocol.name. A failed call
+// also gets error.type: tool_error for a result with isError set, and the
+// code for a JSON-RPC error, which rpc.status_code also carries. The span
+// leaves out mcp.session.id, because a session ID can let whoever holds it
+// send requests in that session.
+//
 // # Authentication
 //
 // The [Authenticator] interface adds credentials to outgoing HTTP requests

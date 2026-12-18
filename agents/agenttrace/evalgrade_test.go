@@ -288,6 +288,34 @@ func TestToolCallPayloadPolicy(t *testing.T) {
 	}
 }
 
+func TestToolCallSetAttributes(t *testing.T) {
+	sr := setupRecorder(t)
+	trace := newTrace[string](t.Context(), "prompt")
+	toolCall := trace.StartToolCall("call-1", "search", nil)
+	toolCall.SetAttributes(attribute.String("server.address", "tools.example.com"), attribute.Int("server.port", 443))
+	toolCall.Complete(nil, nil)
+	trace.complete("done", nil)
+
+	span := findSpan(sr.Ended(), "execute_tool search")
+	if span == nil {
+		t.Fatal("execute_tool search span not found")
+	}
+	want := map[string]any{
+		"gen_ai.operation.name": "execute_tool",
+		"tool.name":             "search",
+		"tool.id":               "call-1",
+		"server.address":        "tools.example.com",
+		"server.port":           int64(443),
+	}
+	if diff := cmp.Diff(want, attrsAsMap(span)); diff != "" {
+		t.Errorf("tool-call attrs (-want +got):\n%s", diff)
+	}
+
+	// A call recorded without a span, as BadToolCall records one, has
+	// nowhere to put attributes and must not panic.
+	new(ToolCall[string]).SetAttributes(attribute.String("server.address", "tools.example.com"))
+}
+
 // TestTruncation verifies that a prompt larger than maxPayloadBytes is
 // truncated before being emitted as gen_ai.prompt / gen_ai.input.messages,
 // and that driftlessaf.payload.truncated=true is stamped to signal the

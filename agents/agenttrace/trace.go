@@ -1062,6 +1062,21 @@ func (tc *ToolCall[T]) Complete(result any, err error) {
 	trace.ToolCalls = append(trace.ToolCalls, tc)
 }
 
+// SetAttributes adds attributes to the tool call's execute_tool span. A tool
+// handler uses it to record what only the tool knows, such as the protocol
+// and server a remote tool call went to. Set them before Complete: the span
+// ends there and ignores later attributes. The payload policy
+// (WithPayloadsEnabled) does not apply to them, so keep tool arguments,
+// results and credentials out of them.
+func (tc *ToolCall[T]) SetAttributes(attrs ...attribute.KeyValue) {
+	tc.mu.Lock()
+	span := tc.span
+	tc.mu.Unlock()
+	if span != nil {
+		span.SetAttributes(attrs...)
+	}
+}
+
 // CompleteRejected marks the tool call as complete with a rejection the
 // model can correct: the error is recorded for observability, but the call
 // is marked Recoverable because the handler returned a corrective hint and

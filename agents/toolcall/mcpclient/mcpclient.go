@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,7 +23,9 @@ import (
 	"chainguard.dev/driftlessaf/agents/toolcall/params"
 	"github.com/chainguard-dev/clog"
 	sdkauth "github.com/modelcontextprotocol/go-sdk/auth"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.opentelemetry.io/otel/attribute"
 )
 
 // Config represents the structure of an .mcp.json file.
@@ -182,6 +185,7 @@ func connectAndList[Resp any](ctx context.Context, cfg Config, auth Authenticato
 			clog.WarnContext(ctx, "MCP server does not offer listed tools",
 				"server", serverName, "tools", missing)
 		}
+		attrs := callAttributes(sc.URL, session)
 		for _, tool := range listed {
 			name := serverName + "__" + tool.Name
 			if other, ok := owner[name]; ok && other != serverName {
@@ -189,7 +193,7 @@ func connectAndList[Resp any](ctx context.Context, cfg Config, auth Authenticato
 				continue
 			}
 			owner[name] = serverName
-			tools[name] = convertTool[Resp](serverName, session, tool, toolTimeout, sc.MaxResultBytes)
+			tools[name] = convertTool[Resp](serverName, session, tool, toolTimeout, sc.MaxResultBytes, attrs)
 		}
 	}
 	if len(collided) > 0 {
@@ -355,9 +359,67 @@ func redactedURL(raw string) string {
 	return u.Redacted()
 }
 
+// callAttributes returns the attributes that each tools/call to the server at
+// rawURL records on its execute_tool span, as the OpenTelemetry semantic
+// conventions for MCP name them. They leave out the recommended
+// mcp.session.id: a Streamable HTTP session ID can let whoever holds it send
+// requests in that session, and more people read traces than hold the
+// agent's credentials.
+func callAttributes(rawURL string, session *mcp.ClientSession) []attribute.KeyValue {
+	attrs := []attribute.KeyValue{
+		attribute.String("mcp.method.name", "tools/call"),
+		attribute.String("network.transport", "tcp"),
+		attribute.String("network.protocol.name", "http"),
+	}
+	if u, err := url.Parse(rawURL); err == nil && u.Hostname() != "" {
+		attrs = append(attrs, attribute.String("server.address", u.Hostname()))
+		if port := serverPort(u); port > 0 {
+			attrs = append(attrs, attribute.Int("server.port", port))
+		}
+	}
+	if res := session.InitializeResult(); res != nil && res.ProtocolVersion != "" {
+		attrs = append(attrs, attribute.String("mcp.protocol.version", res.ProtocolVersion))
+	}
+	return attrs
+}
+
+// serverPort returns u's port, or the scheme's default port when u names
+// none. It returns 0 when neither is known.
+func serverPort(u *url.URL) int {
+	if p := u.Port(); p != "" {
+		n, err := strconv.Atoi(p)
+		if err != nil {
+			return 0
+		}
+		return n
+	}
+	switch u.Scheme {
+	case "https":
+		return 443
+	case "http":
+		return 80
+	}
+	return 0
+}
+
+// callErrorType returns the error.type of a tools/call that failed with err.
+// A JSON-RPC error from the server gives its code, which the conventions
+// also put in rpc.status_code, so that value is returned too.
+func callErrorType(err error) (errorType, rpcStatus string) {
+	if rpcErr, ok := errors.AsType[*jsonrpc.Error](err); ok {
+		code := strconv.FormatInt(rpcErr.Code, 10)
+		return code, code
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "timeout", ""
+	}
+	return "_OTHER", ""
+}
+
 // convertTool converts a single mcp.Tool into a toolcall.Tool. A positive
-// maxResultBytes caps the text a call result may carry.
-func convertTool[Resp any](serverName string, session *mcp.ClientSession, tool *mcp.Tool, timeout time.Duration, maxResultBytes int) toolcall.Tool[Resp] {
+// maxResultBytes caps the text a call result may carry. attrs go on the
+// execute_tool span of each call.
+func convertTool[Resp any](serverName string, session *mcp.ClientSession, tool *mcp.Tool, timeout time.Duration, maxResultBytes int, attrs []attribute.KeyValue) toolcall.Tool[Resp] {
 	obj, _ := toStringMap(tool.InputSchema)
 	def := toolcall.Definition{
 		Name:                   serverName + "__" + tool.Name,
@@ -392,6 +454,7 @@ func convertTool[Resp any](serverName string, session *mcp.ClientSession, tool *
 		Def: def,
 		Handler: func(ctx context.Context, call toolcall.ToolCall, trace *agenttrace.Trace[Resp], _ *Resp) map[string]any {
 			tc := trace.StartToolCall(call.ID, call.Name, call.Args)
+			tc.SetAttributes(attrs...)
 
 			ctx, cancel := context.WithTimeout(ctx, timeout)
 			defer cancel()
@@ -408,10 +471,17 @@ func convertTool[Resp any](serverName string, session *mcp.ClientSession, tool *
 				Arguments: args,
 			})
 			if err != nil {
+				// Classify err before truncating it: the truncated error
+				// keeps only the text, not the type that callErrorType reads.
+				errorType, rpcStatus := callErrorType(err)
 				if msg := err.Error(); len(msg) > errLimit {
 					err = errors.New(truncateText(msg, errLimit))
 				}
 				clog.ErrorContext(ctx, "MCP tool call failed", "tool", call.Name, "error", err)
+				tc.SetAttributes(attribute.String("error.type", errorType))
+				if rpcStatus != "" {
+					tc.SetAttributes(attribute.String("rpc.status_code", rpcStatus))
+				}
 				resp := params.ErrorWithContext(err, map[string]any{"tool": call.Name, "server": serverName})
 				tc.Complete(resp, err)
 				return resp
@@ -420,6 +490,8 @@ func convertTool[Resp any](serverName string, session *mcp.ClientSession, tool *
 			if n := resultTextBytes(result); maxResultBytes > 0 && n > maxResultBytes {
 				err := fmt.Errorf("tool result of %d bytes exceeds the %d-byte cap", n, maxResultBytes)
 				clog.WarnContext(ctx, "MCP tool result exceeds the size cap", "tool", call.Name, "bytes", n, "cap", maxResultBytes)
+				// The server answered, but this client refused the answer.
+				tc.SetAttributes(attribute.String("error.type", "result_too_large"))
 				resp := params.ErrorWithContext(err, map[string]any{"tool": call.Name, "server": serverName})
 				tc.Complete(resp, err)
 				return resp
@@ -430,6 +502,7 @@ func convertTool[Resp any](serverName string, session *mcp.ClientSession, tool *
 				// The tool ran and failed. Record it as a failed call, as a
 				// local tool's failure is, so consumers that check tool-call
 				// errors, such as the no-errors eval scorer, see it.
+				tc.SetAttributes(attribute.String("error.type", "tool_error"))
 				tc.Complete(resp, toolResultError(call.Name, resp))
 				return resp
 			}
