@@ -266,6 +266,8 @@ func TestThinkingLevelAndTemperatureOnTheWire(t *testing.T) {
 		{name: "hydrogen max", model: "gemini-4-hydrogen", level: effort.Max, wantLevel: "XHIGH"},
 		{name: "argon xhigh", model: "gemini-4-argon", level: effort.XHigh, wantLevel: "HIGH"},
 		{name: "argon max", model: "gemini-4-argon", level: effort.Max, wantLevel: "HIGH"},
+		{name: "helium xhigh", model: "gemini-helium", level: effort.XHigh, wantLevel: "HIGH"},
+		{name: "helium max", model: "gemini-helium", level: effort.Max, wantLevel: "HIGH"},
 		{name: "gemini 3 xhigh", model: "gemini-3.8-flash", level: effort.XHigh, wantLevel: "HIGH", wantTemp: new(float32(0.7))},
 	}
 	for _, tt := range tests {

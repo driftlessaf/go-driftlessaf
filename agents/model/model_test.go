@@ -253,6 +253,10 @@ func TestResolve(t *testing.T) {
 		{"gemini-4-ultra", gemini4},
 		{"gemini-4-carbon", gemini4},
 		{"gemini-4-neon-exp", gemini4},
+		// Gemini Helium has no version in its id but takes the Gemini 4
+		// surface, by prefix like the gemini-4 ids.
+		{"gemini-helium", gemini4Argon},
+		{"gemini-helium-preview", gemini4},
 		// Unparseable Gemini versions fall back to the budget control.
 		{"gemini-ultra", geminiBudget},
 		{"gemini-exp-1206", geminiBudget},
@@ -335,6 +339,8 @@ func TestResolveContextWindow(t *testing.T) {
 		{"gemini-4-neon-cyber-permissive", 1_048_576},
 		{"gemini-4-hydrogen", 1_048_576},
 		{"gemini-4-neon-exp", 0},
+		{"gemini-helium", 1_048_576},
+		{"gemini-helium-preview", 0},
 		{"ergo-1.0", 1_000_000},
 		{"ergo-1.1", 0},
 		{"gpt-6.2-sol", 0},
@@ -364,6 +370,7 @@ func TestResolveMaxOutputTokens(t *testing.T) {
 		{"ergo-1.1", 0},
 		{"gemini-4-neon", 1_048_576},
 		{"gemini-4-carbon", 1_048_576},
+		{"gemini-helium", 1_048_576},
 		{"gemini-3.8-flash", 0},
 		{"gpt-6.2-sol", 0},
 		{"claude-opus-5-5", 0},
@@ -396,6 +403,7 @@ func TestResolveXHighThinkingLevel(t *testing.T) {
 		{"gemini-4-argon-cyber-permissive", false},
 		{"gemini-4-carbon", false},
 		{"gemini-4-neon-exp", false},
+		{"gemini-helium", false},
 		{"gemini-3.8-flash", false},
 		{"gemini-2.5-pro", false},
 		{"claude-opus-5-5", false},
@@ -451,6 +459,7 @@ func TestResolvePromptProfile(t *testing.T) {
 		{"gemini-4-hydrogen", model.PromptProfileGemini4},
 		{"gemini-4-argon-cyber-permissive", model.PromptProfileGemini4},
 		{"gemini-4-carbon", model.PromptProfileGemini4},
+		{"gemini-helium", model.PromptProfileGemini4},
 		{"gemini-3.8-flash", model.PromptProfileNone},
 		{"gemini-2.5-pro", model.PromptProfileNone},
 		{"gpt-5.6-terra", model.PromptProfileNone},

@@ -194,6 +194,9 @@ var contextWindows = map[string]int64{
 	"gemini-4-hydrogen":               1_048_576,
 	"gemini-4-neon":                   1_048_576,
 	"gemini-4-neon-cyber-permissive":  1_048_576,
+	// The window Google documents for Gemini Helium on Vertex AI.
+	// See: https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/guides/gemini-helium
+	"gemini-helium": 1_048_576,
 	// The window that AWS's model card documents for Amazon Ergo 1.0 on
 	// Bedrock.
 	// See: https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html
@@ -378,10 +381,12 @@ func claudeInfo(id string) Info {
 // surface: thinkingBudget and explicit context caches return a 400, a
 // generation can run to 1,048,576 output tokens through long decodes, and the
 // model thinks before every tool call, so tools leave out the injected
-// reasoning parameter. Every id with the prefix is in the gemini-4 prompt
-// profile.
+// reasoning parameter. Every id with one of these prefixes is in the gemini-4
+// prompt profile. Gemini Helium's id carries no version, but Google lists it
+// under Gemini 4 and documents the same surface for it.
 // See: https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/guides/gemini-4-argon
-var gemini4Prefixes = []string{"gemini-4"}
+// See: https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/guides/gemini-helium
+var gemini4Prefixes = []string{"gemini-4", "gemini-helium"}
 
 // gemini4MaxOutputTokens is the Gemini 4 context window, which input,
 // thinking and output tokens share; long decodes can fill it with output.
@@ -432,10 +437,12 @@ var geminiThinkingLevelModels = []string{
 
 // geminiThinkingControl reports which generation of thinking knob the model
 // takes: the discrete thinkingLevel enum replaced the thinkingBudget token
-// count with Gemini 3. Ids whose major version cannot be determined fall
-// back to the budget control unless geminiThinkingLevelModels lists them.
+// count with Gemini 3. Ids with the Gemini 4 surface take thinkingLevel even
+// without a version in the id, because that surface rejects thinkingBudget.
+// Other ids whose major version cannot be determined fall back to the budget
+// control unless geminiThinkingLevelModels lists them.
 func geminiThinkingControl(id string) ThinkingControl {
-	if slices.Contains(geminiThinkingLevelModels, id) {
+	if hasAnyPrefix(id, gemini4Prefixes) || slices.Contains(geminiThinkingLevelModels, id) {
 		return ThinkingControlLevel
 	}
 	rest, ok := strings.CutPrefix(id, "gemini-")
