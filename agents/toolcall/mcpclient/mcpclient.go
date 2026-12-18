@@ -26,6 +26,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/propagation"
 )
 
 // Config represents the structure of an .mcp.json file.
@@ -402,6 +403,27 @@ func serverPort(u *url.URL) int {
 	return 0
 }
 
+// traceMeta returns the W3C trace context of ctx's span (traceparent and,
+// when set, tracestate) as request _meta entries, which is where the
+// OpenTelemetry semantic conventions for MCP carry it, so that the server can
+// parent its spans on the call's. It returns nil when ctx has no valid span.
+//
+// It injects trace context only, whatever propagators the process
+// registered: baggage can hold values meant only for this process's own
+// services, and the server may belong to someone else.
+func traceMeta(ctx context.Context) mcp.Meta {
+	carrier := propagation.MapCarrier{}
+	propagation.TraceContext{}.Inject(ctx, carrier)
+	if len(carrier) == 0 {
+		return nil
+	}
+	meta := make(mcp.Meta, len(carrier))
+	for k, v := range carrier {
+		meta[k] = v
+	}
+	return meta
+}
+
 // callErrorType returns the error.type of a tools/call that failed with err.
 // A JSON-RPC error from the server gives its code, which the conventions
 // also put in rpc.status_code, so that value is returned too.
@@ -456,7 +478,7 @@ func convertTool[Resp any](serverName string, session *mcp.ClientSession, tool *
 			tc := trace.StartToolCall(call.ID, call.Name, call.Args)
 			tc.SetAttributes(attrs...)
 
-			ctx, cancel := context.WithTimeout(ctx, timeout)
+			ctx, cancel := context.WithTimeout(tc.ContextWithSpan(ctx), timeout)
 			defer cancel()
 
 			args := make(map[string]any, len(declared))
@@ -467,6 +489,7 @@ func convertTool[Resp any](serverName string, session *mcp.ClientSession, tool *
 			}
 
 			result, err := session.CallTool(ctx, &mcp.CallToolParams{
+				Meta:      traceMeta(ctx),
 				Name:      remoteName,
 				Arguments: args,
 			})

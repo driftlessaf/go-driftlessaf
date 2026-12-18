@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math/rand/v2"
 	"net/http/httptest"
 	"net/url"
 	"slices"
@@ -24,8 +25,11 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/baggage"
+	"go.opentelemetry.io/otel/propagation"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	oteltrace "go.opentelemetry.io/otel/trace"
 	"go.opentelemetry.io/otel/trace/noop"
 )
 
@@ -234,4 +238,109 @@ func TestCallErrorType(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestToolCallTraceMeta checks that a tool call sends the W3C trace context
+// of its execute_tool span in the request's _meta, and nothing else. It
+// replaces the global tracer provider and propagator, so it must not run in
+// parallel with other tests.
+func TestToolCallTraceMeta(t *testing.T) {
+	sr := tracetest.NewSpanRecorder()
+	t.Cleanup(func() {
+		otel.SetTracerProvider(noop.NewTracerProvider())
+		otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator())
+	})
+	// Register a baggage propagator, as a service may: the client must
+	// still send no baggage.
+	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(propagation.TraceContext{}, propagation.Baggage{}))
+
+	metas := make(chan mcp.Meta, 1)
+	server := mcp.NewServer(&mcp.Implementation{Name: "meta-server", Version: "0.1.0"}, nil)
+	server.AddTool(&mcp.Tool{Name: "meta", InputSchema: map[string]any{"type": "object"}},
+		func(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			metas <- req.Params.Meta
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "done"}}}, nil
+		})
+	ts := httptest.NewServer(streamable(server))
+	t.Cleanup(ts.Close)
+
+	cfg := Config{MCPServers: map[string]ServerConfig{"srv": {Type: "http", URL: ts.URL + "/"}}}
+	tools, err := NewProvider(toolcall.NewEmptyToolsProvider[any]()).Tools(t.Context(), NewTools(toolcall.EmptyTools{}, cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tool, ok := tools["srv__meta"]
+	if !ok {
+		t.Fatal("missing tool srv__meta")
+	}
+
+	// call runs the tool under ctx and returns the trace entries of the
+	// _meta the server received.
+	call := func(t *testing.T, ctx context.Context) map[string]any {
+		t.Helper()
+		trace, _ := agenttrace.StartTrace[any](ctx, "test")
+		tool.Handler(ctx, toolcall.ToolCall{ID: "call-1", Name: "srv__meta"}, trace, new(any))
+		// The server handler sends before it answers, and the call has
+		// returned, so a missing value means the call never reached it.
+		var meta mcp.Meta
+		select {
+		case meta = <-metas:
+		default:
+			t.Fatal("the server received no tool call")
+		}
+		got := make(map[string]any)
+		for k, v := range meta {
+			if k == "traceparent" || k == "tracestate" || k == "baggage" {
+				got[k] = v
+			}
+		}
+		return got
+	}
+
+	t.Run("recorded span", func(t *testing.T) {
+		otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr)))
+
+		state, err := oteltrace.ParseTraceState("vendor=" + strconv.FormatUint(rand.Uint64(), 36))
+		if err != nil {
+			t.Fatal(err)
+		}
+		parent := oteltrace.NewSpanContext(oteltrace.SpanContextConfig{
+			TraceID:    oteltrace.TraceID{0x0a, 0x0b, byte(rand.Uint32())},
+			SpanID:     oteltrace.SpanID{0x0c, byte(rand.Uint32())},
+			TraceFlags: oteltrace.FlagsSampled,
+			TraceState: state,
+			Remote:     true,
+		})
+		member, err := baggage.NewMember("tenant", "private")
+		if err != nil {
+			t.Fatal(err)
+		}
+		bag, err := baggage.New(member)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := baggage.ContextWithBaggage(oteltrace.ContextWithRemoteSpanContext(t.Context(), parent), bag)
+
+		got := call(t, ctx)
+
+		span := endedSpan(sr, "execute_tool srv__meta")
+		if span == nil {
+			t.Fatal("span execute_tool srv__meta not found")
+		}
+		sc := span.SpanContext()
+		want := map[string]any{
+			"traceparent": "00-" + sc.TraceID().String() + "-" + sc.SpanID().String() + "-01",
+			"tracestate":  state.String(),
+		}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("trace _meta (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("no span", func(t *testing.T) {
+		otel.SetTracerProvider(noop.NewTracerProvider())
+		if got := call(t, t.Context()); len(got) != 0 {
+			t.Errorf("trace _meta: got = %v, wanted none", got)
+		}
+	})
 }

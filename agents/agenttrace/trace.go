@@ -1077,6 +1077,21 @@ func (tc *ToolCall[T]) SetAttributes(attrs ...attribute.KeyValue) {
 	}
 }
 
+// ContextWithSpan returns a copy of ctx whose current span is the tool call's
+// execute_tool span. A handler runs its work under it, so that spans it
+// starts, and trace context it sends to a remote service, descend from the
+// call. ctx keeps its own deadline and values. For a call without a span,
+// ctx is returned unchanged.
+func (tc *ToolCall[T]) ContextWithSpan(ctx context.Context) context.Context {
+	tc.mu.Lock()
+	span := tc.span
+	tc.mu.Unlock()
+	if span == nil {
+		return ctx
+	}
+	return oteltrace.ContextWithSpan(ctx, span)
+}
+
 // CompleteRejected marks the tool call as complete with a rejection the
 // model can correct: the error is recorded for observability, but the call
 // is marked Recoverable because the handler returned a corrective hint and

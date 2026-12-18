@@ -61,6 +61,11 @@ SPDX-License-Identifier: Apache-2.0
 // leaves out mcp.session.id, because a session ID can let whoever holds it
 // send requests in that session.
 //
+// The call runs under that span and sends the span's W3C trace context
+// (traceparent and tracestate) in the request's _meta, so that the server
+// can parent its spans on the call's. It never sends baggage, even when the
+// process registered a baggage propagator.
+//
 // # Authentication
 //
 // The [Authenticator] interface adds credentials to outgoing HTTP requests

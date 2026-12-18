@@ -316,6 +316,45 @@ func TestToolCallSetAttributes(t *testing.T) {
 	new(ToolCall[string]).SetAttributes(attribute.String("server.address", "tools.example.com"))
 }
 
+func TestToolCallContextWithSpan(t *testing.T) {
+	sr := setupRecorder(t)
+	trace := newTrace[string](t.Context(), "prompt")
+	toolCall := trace.StartToolCall("call-1", "search", nil)
+
+	type key struct{}
+	parent, cancel := context.WithCancel(context.WithValue(t.Context(), key{}, "kept"))
+	ctx := toolCall.ContextWithSpan(parent)
+	// A child span started under ctx must descend from the tool call.
+	_, child := otel.Tracer("test").Start(ctx, "child")
+	child.End()
+	toolCall.Complete(nil, nil)
+	trace.complete("done", nil)
+
+	call := findSpan(sr.Ended(), "execute_tool search")
+	if call == nil {
+		t.Fatal("execute_tool search span not found")
+	}
+	got := findSpan(sr.Ended(), "child")
+	if got == nil {
+		t.Fatal("child span not found")
+	}
+	if got.Parent().SpanID() != call.SpanContext().SpanID() {
+		t.Errorf("child parent span: got = %s, wanted = %s", got.Parent().SpanID(), call.SpanContext().SpanID())
+	}
+	if v := ctx.Value(key{}); v != "kept" {
+		t.Errorf("ctx value: got = %v, wanted = kept", v)
+	}
+	cancel()
+	if ctx.Err() == nil {
+		t.Error("ctx error after cancel: got = nil, wanted = context.Canceled")
+	}
+
+	// A call without a span leaves ctx unchanged.
+	if got := new(ToolCall[string]).ContextWithSpan(parent); got != parent {
+		t.Error("ContextWithSpan on a call without a span: got a new context, wanted ctx unchanged")
+	}
+}
+
 // TestTruncation verifies that a prompt larger than maxPayloadBytes is
 // truncated before being emitted as gen_ai.prompt / gen_ai.input.messages,
 // and that driftlessaf.payload.truncated=true is stamped to signal the
