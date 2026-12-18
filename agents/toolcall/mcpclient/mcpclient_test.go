@@ -473,6 +473,48 @@ func TestExtractParametersComplex(t *testing.T) {
 			t.Error("AnyOf: missing null branch")
 		}
 	})
+
+	t.Run("null nested schemas dropped", func(t *testing.T) {
+		schema := map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"config": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"a": nil,
+						"b": map[string]any{
+							"type": "object",
+							"$defs": map[string]any{
+								"gone": nil,
+								"kept": map[string]any{"type": "string"},
+							},
+						},
+					},
+				},
+				"id": map[string]any{
+					"oneOf": []any{nil, map[string]any{"type": "string"}},
+					"anyOf": []any{nil, map[string]any{"type": "integer"}},
+					"allOf": []any{nil, map[string]any{"minimum": float64(0)}},
+				},
+			},
+		}
+		params := extractParameters(schema)
+		if len(params) != 2 {
+			t.Fatalf("param count: got = %d, wanted = 2", len(params))
+		}
+		config, id := params[0], params[1]
+		if got := slices.Sorted(maps.Keys(config.Properties)); !slices.Equal(got, []string{"b"}) {
+			t.Fatalf("config.Properties: got = %v, wanted = [b]", got)
+		}
+		if got := slices.Sorted(maps.Keys(config.Properties["b"].Defs)); !slices.Equal(got, []string{"kept"}) {
+			t.Errorf("b.Defs: got = %v, wanted = [kept]", got)
+		}
+		for name, branches := range map[string][]*toolcall.Schema{"oneOf": id.OneOf, "anyOf": id.AnyOf, "allOf": id.AllOf} {
+			if len(branches) != 1 || branches[0] == nil {
+				t.Errorf("%s: got = %v, wanted one non-nil schema", name, branches)
+			}
+		}
+	})
 }
 
 // TestExtractParameters_StableOrder verifies that extractParameters returns

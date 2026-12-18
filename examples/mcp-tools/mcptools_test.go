@@ -216,6 +216,37 @@ func TestCheckTools(t *testing.T) {
 	}
 }
 
+func TestCheckToolsClosesItsSession(t *testing.T) {
+	// The glossary server is stateless, so it never sees a session close. A
+	// stateful server learns of it from the client's DELETE request.
+	server := mcpserver.FromTools(serverName, serverTools())
+	stateful := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, nil)
+	deleted := make(chan struct{}, 1)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			select {
+			case deleted <- struct{}{}:
+			default:
+			}
+		}
+		stateful.ServeHTTP(w, r)
+	}))
+	t.Cleanup(ts.Close)
+	cb, err := NewCallbacks(ts.URL+"/mcp", oauth2.StaticTokenSource(&oauth2.Token{AccessToken: rand.Text()}))
+	if err != nil {
+		t.Fatalf("NewCallbacks: %v", err)
+	}
+
+	if err := CheckTools(t.Context(), cb); err != nil {
+		t.Fatalf("CheckTools: %v", err)
+	}
+	select {
+	case <-deleted:
+	case <-time.After(10 * time.Second):
+		t.Fatal("session: still open 10s after CheckTools returned")
+	}
+}
+
 func TestServerRefusesRequestsWithoutToken(t *testing.T) {
 	token := rand.Text()
 	ts := newServer(t, token)

@@ -114,6 +114,10 @@ func NewCallbacks(endpoint string, ts oauth2.TokenSource) (Callbacks, error) {
 // warning and registers no tools for it. The agent would then answer without
 // the glossary, and its answer would still look valid.
 func CheckTools(ctx context.Context, cb Callbacks) error {
+	// The provider closes its session when ctx ends. A context of its own
+	// closes the session when CheckTools returns.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	tools, err := toolProvider().Tools(ctx, cb)
 	if err != nil {
 		return err
