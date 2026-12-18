@@ -178,11 +178,11 @@ func Exclude(names ...string) RecorderOption {
 
 // Redact rewrites each call with fn before the Recorder stores it, so a value
 // fn removes never reaches a Snapshot or the file Save writes. fn receives a
-// deep copy of the call's arguments and response in their JSON form, and
-// returns the call to record. The agent still receives the live response.
-// The call stays recorded under its own tool, whatever Tool fn returns.
-// Several Redact options run in the order given. fn may be called from
-// several goroutines at once.
+// deep copy of the call's arguments and response in their JSON form, each a
+// non-nil map, and returns the call to record. The agent still receives the
+// live response. The call stays recorded under its own tool, whatever Tool fn
+// returns. Several Redact options run in the order given. fn may be called
+// from several goroutines at once.
 //
 // A Player matches a replayed call by its arguments, so a call whose
 // arguments fn changed no longer matches. To redact an argument, delete it,
@@ -221,6 +221,11 @@ func (c *recorderConfig) record(tool string, args, resp map[string]any) Call {
 	// an edit in place cannot reach the live call's arguments. The arguments
 	// come from the model's JSON, so the round trip keeps them all.
 	call.Args, _ = normalizeValue(call.Args).(map[string]any)
+	// A redactor may write to either map without a nil check: a handler that
+	// returns nil, or arguments that fail the round trip, give it an empty
+	// map. omitempty leaves an empty map out of a saved snapshot.
+	call.Args = orEmpty(call.Args)
+	call.Response = responseOrEmpty(call.Response)
 	for _, fn := range c.redact {
 		call = fn(call)
 		call.Tool = tool

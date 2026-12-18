@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -799,6 +800,69 @@ func TestRecorderRedactOrderAndScope(t *testing.T) {
 	}
 	if got := snap.Calls[0]; got.Tool != "read_logs" || got.Args["target"] != "first+second" {
 		t.Errorf("recorded call: got = %s %v, want = read_logs with target first+second", got.Tool, got.Args)
+	}
+}
+
+// probeTools returns one tool, probe, whose handler returns resp.
+func probeTools(resp map[string]any) map[string]toolcall.Tool[*response] {
+	return map[string]toolcall.Tool[*response]{
+		"probe": {
+			Def: toolcall.Definition{Name: "probe"},
+			Handler: func(context.Context, toolcall.ToolCall, *agenttrace.Trace[*response], **response) map[string]any {
+				return resp
+			},
+		},
+	}
+}
+
+func TestRecorderRedactGetsEmptyMaps(t *testing.T) {
+	tests := []struct {
+		name string
+		args map[string]any
+		resp map[string]any
+	}{{
+		name: "handler returns nil",
+		args: map[string]any{"target": "checkout"},
+	}, {
+		// json.Marshal refuses an infinite number, so these arguments fail
+		// the JSON round trip.
+		name: "arguments fail the round trip",
+		args: map[string]any{"limit": math.Inf(1)},
+		resp: map[string]any{"ok": true},
+	}}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// No nil check: a write to either map must not panic.
+			rec := NewRecorder[*response](Redact(func(c Call) Call {
+				c.Args["redacted"] = true
+				c.Response["redacted"] = true
+				return c
+			}))
+			call(t, rec.Wrap(probeTools(tt.resp)), newTrace(t), "probe", tt.args)
+			calls := rec.Snapshot().Calls
+			if len(calls) != 1 || calls[0].Args["redacted"] != true || calls[0].Response["redacted"] != true {
+				t.Errorf("recorded calls: got = %v, want one call with both redactor writes", calls)
+			}
+		})
+	}
+}
+
+func TestRecorderRedactEmptyResponseLeftOut(t *testing.T) {
+	rec := NewRecorder[*response](Redact(func(c Call) Call { return c }))
+	call(t, rec.Wrap(probeTools(nil)), newTrace(t), "probe", map[string]any{"target": "checkout"})
+	path := filepath.Join(t.TempDir(), "case.snapshot.yaml")
+	if err := rec.Snapshot().Save(path); err != nil {
+		t.Fatalf("Save: got = %v, want = nil", err)
+	}
+	written, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile: got = %v, want = nil", err)
+	}
+	if strings.Contains(string(written), "response") {
+		t.Errorf("written snapshot: got = %s, want no response for a nil handler result", written)
+	}
+	if !strings.Contains(string(written), "checkout") {
+		t.Errorf("written snapshot: got = %s, want the probe call", written)
 	}
 }
 
