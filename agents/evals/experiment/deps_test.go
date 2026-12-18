@@ -14,7 +14,7 @@ import (
 // reportPackages are the experiment packages that a program which must not
 // call models, such as a tool that only gates or reports on eval results,
 // imports to score evals and render their report.
-var reportPackages = []string{".", "./filesink", "./gate", "./stats"}
+var reportPackages = []string{".", "./compare", "./filesink", "./gate", "./stats"}
 
 // claudeCallers are the packages that the NoRefusal scorer links. It lives in
 // package refusal so that the report packages link neither.
