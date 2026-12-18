@@ -1,0 +1,17 @@
+# Copyright 2026 Chainguard, Inc.
+# SPDX-License-Identifier: Apache-2.0
+
+# The threshold contract for --gate. Each scorer's mean over the run must
+# reach its min_pass, or the run fails.
+version: 1
+agents:
+  unit-converter:
+    experiment: unit-converter-eval
+    agent_name: unit-converter
+    scorers:
+      no-errors:
+        min_pass: 1.0
+      calls-lookup:
+        min_pass: 1.0
+      correct-answer:
+        min_pass: 1.0
