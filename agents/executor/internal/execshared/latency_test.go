@@ -21,12 +21,12 @@ func TestOnGCP(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name           string
-		service        string
+		cloudRun       bool
 		metadataHost   string
 		dmiProductName string
 		want           bool
 	}{
-		{name: "Cloud Run", service: "reviewbot", want: true},
+		{name: "Cloud Run", cloudRun: true, want: true},
 		{name: "explicit metadata host", metadataHost: "127.0.0.1:8080", want: true},
 		{name: "GCE VM", dmiProductName: "Google Compute Engine", want: true},
 		{name: "older GCE VM", dmiProductName: "Google", want: true},
@@ -35,7 +35,7 @@ func TestOnGCP(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := onGCP(tc.service, tc.metadataHost, tc.dmiProductName); got != tc.want {
+			if got := onGCP(tc.cloudRun, tc.metadataHost, tc.dmiProductName); got != tc.want {
 				t.Errorf("onGCP: got = %t, want = %t", got, tc.want)
 			}
 		})

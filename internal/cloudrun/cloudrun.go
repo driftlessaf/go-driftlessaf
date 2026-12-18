@@ -31,3 +31,12 @@ func RevisionName() string {
 func IsJob() bool {
 	return os.Getenv("CLOUD_RUN_JOB") != ""
 }
+
+// Detected reports whether the process runs on Cloud Run: a service sets both
+// K_SERVICE and K_REVISION, and a job sets both CLOUD_RUN_JOB and
+// CLOUD_RUN_EXECUTION. One variable of a pair is not enough, because processes
+// elsewhere set K_SERVICE to label their metrics.
+func Detected() bool {
+	return (os.Getenv("K_SERVICE") != "" && os.Getenv("K_REVISION") != "") ||
+		(os.Getenv("CLOUD_RUN_JOB") != "" && os.Getenv("CLOUD_RUN_EXECUTION") != "")
+}

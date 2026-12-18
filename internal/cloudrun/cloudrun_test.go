@@ -71,3 +71,34 @@ func TestIsJob(t *testing.T) {
 		})
 	}
 }
+
+func TestDetected(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		service   string
+		revision  string
+		job       string
+		execution string
+		want      bool
+	}{
+		{name: "service", service: "my-service", revision: "my-service-00001-abc", want: true},
+		{name: "job", job: "my-job", execution: "my-job-x7k2p", want: true},
+		{name: "service name only, as a metrics label", service: "agent-evals", want: false},
+		{name: "job name only", job: "my-job", want: false},
+		{name: "revision only", revision: "my-service-00001-abc", want: false},
+		{name: "execution only", execution: "my-job-x7k2p", want: false},
+		{name: "service name with a job execution", service: "my-service", execution: "my-job-x7k2p", want: false},
+		{name: "nothing set", want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("K_SERVICE", tc.service)
+			t.Setenv("K_REVISION", tc.revision)
+			t.Setenv("CLOUD_RUN_JOB", tc.job)
+			t.Setenv("CLOUD_RUN_EXECUTION", tc.execution)
+
+			if got := Detected(); got != tc.want {
+				t.Errorf("Detected(): got = %v, want = %v", got, tc.want)
+			}
+		})
+	}
+}

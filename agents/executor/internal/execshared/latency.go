@@ -79,7 +79,7 @@ func (s *envSwitch) enabled(ctx context.Context) bool {
 // clientRegion is the process's Region, read from the GCE metadata server.
 var clientRegion = &regionCache{
 	onGCP: func() bool {
-		return onGCP(cloudrun.ServiceName(), os.Getenv("GCE_METADATA_HOST"), readDMIProductName())
+		return onGCP(cloudrun.Detected(), os.Getenv("GCE_METADATA_HOST"), readDMIProductName())
 	},
 	lookup: func(ctx context.Context) (string, error) { return lookupRegion(ctx, metadata.GetWithContext) },
 	now:    time.Now,
@@ -172,10 +172,10 @@ func recordCallLatency[T any](ctx context.Context, trace *agenttrace.Trace[T], t
 }
 
 // onGCP reports whether the environment indicates GCP without contacting the
-// network: a Cloud Run service or job name, an explicit metadata host, or a
-// GCE product name.
-func onGCP(cloudRunService, metadataHost, dmiProductName string) bool {
-	if cloudRunService != "" || metadataHost != "" {
+// network: Cloud Run (cloudrun.Detected), an explicit metadata host, or a GCE
+// product name.
+func onGCP(cloudRun bool, metadataHost, dmiProductName string) bool {
+	if cloudRun || metadataHost != "" {
 		return true
 	}
 	switch dmiProductName {
