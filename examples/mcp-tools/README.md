@@ -11,6 +11,7 @@ question with the glossary's definitions.
 | --- | --- |
 | [`server.go`](./server.go) | The server: two read-only tools, `list_terms` and `define`, served over the Streamable HTTP transport by `mcpserver.NewHTTPHandler`. `mcpserver.WithTokenVerifier` admits only requests with a valid Bearer token. |
 | [`agent.go`](./agent.go) | The agent: a `metaagent` agent whose tools come from `mcpclient.NewProvider`. |
+| [`backend.go`](./backend.go) | The model backend: `NewTarget` declares one route for the chosen provider and model, and returns the `metaagent.Target` that `NewAgentWithTarget` runs the agent on. |
 | [`cmd/server`](./cmd/server/main.go) | Runs the server. |
 | [`cmd/agent`](./cmd/agent/main.go) | Asks the agent a question and prints its answer. |
 | [`mcptools_test.go`](./mcptools_test.go) | Runs the server and the agent's tools together in one process. |
@@ -94,8 +95,9 @@ export GLOSSARY_TOKEN="$(openssl rand -hex 32)"
 go run ./mcp-tools/cmd/server
 ```
 
-In another shell with the same `GLOSSARY_TOKEN`, ask the agent a question. The
-agent calls a model on Vertex AI, so it needs Google Cloud credentials:
+In another shell with the same `GLOSSARY_TOKEN`, ask the agent a question. By
+default the agent calls `gemini-4-hydrogen` on Vertex AI, so it needs Google
+Cloud credentials:
 
 ```bash
 export GCP_PROJECT_ID=my-project
@@ -107,12 +109,57 @@ go run ./mcp-tools/cmd/agent "What does a reconciler do?"
 | `GLOSSARY_TOKEN` | both | (required) |
 | `LISTEN_ADDR` | server | `127.0.0.1:8080` |
 | `GLOSSARY_URL` | agent | `http://127.0.0.1:8080/mcp` |
-| `GCP_PROJECT_ID` | agent | (required) |
+| `AGENT_PROVIDER` | agent | `vertex` |
+| `AGENT_MODEL` | agent | `gemini-4-hydrogen` on `vertex`, required on the other providers |
+| `AGENT_PROVIDER_MODEL_ID` | agent | `AGENT_MODEL` |
+| `GCP_PROJECT_ID` | agent | (required on `vertex`) |
 | `GCP_REGION` | agent | `global` |
-| `AGENT_MODEL` | agent | `gemini-4-hydrogen` |
 
 To serve other hosts, put the server behind TLS and set `GLOSSARY_URL` to its
 `https` URL.
+
+### Choosing the model backend
+
+`AGENT_PROVIDER` selects the provider: `vertex`, `anthropic`, `bedrock` or
+`openai`. `AGENT_MODEL` names the model, and its family (Gemini, Claude or
+OpenAI-compatible) selects the protocol. `NewTarget` declares one route for
+that model on that provider, and `NewAgentWithTarget` builds the agent on it
+with `metaagent.NewWithTarget`. Set `AGENT_PROVIDER_MODEL_ID` when the provider
+needs another ID than `AGENT_MODEL`, such as an Amazon Bedrock inference
+profile.
+
+On `vertex`, an OpenAI-compatible model needs a `publisher/model` ID, such as
+`google/gemini-3.5-flash-lite`. On `bedrock` and `openai`, a `publisher/model`
+ID in `AGENT_MODEL` also needs `AGENT_PROVIDER_MODEL_ID`, because their APIs
+take the provider's own model IDs.
+
+Each provider finds its own credentials. No key passes through the example:
+
+| Provider | Settings | Credentials |
+| --- | --- | --- |
+| `vertex` | `GCP_PROJECT_ID`, `GCP_REGION` | Application Default Credentials |
+| `bedrock` | `AWS_REGION`, and `AWS_PROFILE` or `AWS_ROLE_ARN` with `AWS_WEB_IDENTITY_TOKEN_FILE`, as `awsauth.ConfigFromEnv` reads them | An AWS IAM Identity Center (SSO) profile, or web identity. `awsauth` refuses static keys. |
+| `anthropic` | `ANTHROPIC_PROFILE`, the name of an SDK config profile, `configs/<name>.json` under `ANTHROPIC_CONFIG_DIR` (default `~/.config/anthropic`) | Workload identity federation, with the IDs the profile holds |
+| `openai` | `OPENAI_IDENTITY_PROVIDER_ID`, `OPENAI_SERVICE_ACCOUNT_ID` | Workload identity federation, with a Google ID token from Application Default Credentials |
+
+```bash
+# Claude on Amazon Bedrock, through an inference profile
+AGENT_PROVIDER=bedrock AWS_REGION=us-east-1 AWS_PROFILE=my-sso-profile \
+AGENT_MODEL=claude-sonnet-5-5 AGENT_PROVIDER_MODEL_ID=us.anthropic.claude-sonnet-5-5 \
+go run ./mcp-tools/cmd/agent "What does a reconciler do?"
+
+# Claude on the Anthropic API
+AGENT_PROVIDER=anthropic ANTHROPIC_PROFILE=my-profile AGENT_MODEL=claude-sonnet-5-5 \
+go run ./mcp-tools/cmd/agent "What does a reconciler do?"
+
+# An OpenAI model on the OpenAI API
+AGENT_PROVIDER=openai OPENAI_IDENTITY_PROVIDER_ID=idp_... OPENAI_SERVICE_ACCOUNT_ID=svac_... \
+AGENT_MODEL=gpt-6.3-astra go run ./mcp-tools/cmd/agent "What does a reconciler do?"
+```
+
+The agent checks the provider's settings and the model ID before it connects
+to the glossary server, and exits if a setting is missing or the provider
+cannot take the model ID.
 
 Neither program installs an OpenTelemetry tracer provider, so the agent
 records no spans and its MCP requests carry no trace context. To trace the

@@ -76,14 +76,27 @@ func toolProvider() toolcall.ToolProvider[*Answer, Callbacks] {
 	return mcpclient.NewProvider(toolcall.NewEmptyToolsProvider[*Answer]())
 }
 
-// NewAgent returns an agent that answers a Question with the glossary
-// server's tools. model selects the backend, as in metaagent.New.
-func NewAgent(ctx context.Context, project, region, model string) (metaagent.Agent[*Question, *Answer, Callbacks], error) {
-	return metaagent.New[*Question](ctx, project, region, model, metaagent.Config[*Answer, Callbacks]{
+// agentConfig configures the agent the same way on every backend.
+func agentConfig() metaagent.Config[*Answer, Callbacks] {
+	return metaagent.Config[*Answer, Callbacks]{
 		SystemInstructions: systemInstructions,
 		UserPrompt:         userPrompt,
 		Tools:              toolProvider(),
-	})
+	}
+}
+
+// NewAgent returns an agent that answers a Question with the glossary
+// server's tools, on Vertex AI. model selects the backend, as in
+// metaagent.New. To run on another provider, use NewAgentWithTarget.
+func NewAgent(ctx context.Context, project, region, model string) (metaagent.Agent[*Question, *Answer, Callbacks], error) {
+	return metaagent.New[*Question](ctx, project, region, model, agentConfig())
+}
+
+// NewAgentWithTarget returns an agent that answers a Question with the
+// glossary server's tools, on the provider and model of target. Build target
+// with NewTarget.
+func NewAgentWithTarget(ctx context.Context, target metaagent.Target) (metaagent.Agent[*Question, *Answer, Callbacks], error) {
+	return metaagent.NewWithTarget[*Question](ctx, target, agentConfig())
 }
 
 // NewCallbacks configures the glossary server at endpoint, and sends it the

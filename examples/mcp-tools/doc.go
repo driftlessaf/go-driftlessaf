@@ -11,7 +11,10 @@ SPDX-License-Identifier: Apache-2.0
 // requests that carry a Bearer token its verifier accepts.
 // [StaticTokenVerifier] is a stand-in verifier that accepts one shared token.
 //
-// The agent, [NewAgent], answers a [Question] with those tools.
+// The agent, [NewAgentWithTarget], answers a [Question] with those tools, on
+// the provider and model of the target that [NewTarget] builds from a
+// [BackendConfig]: Vertex AI, the Anthropic API, Amazon Bedrock or the OpenAI
+// API. [NewAgent] builds the same agent on Vertex AI only.
 // [NewCallbacks] points [mcpclient] at the server: it registers only the two
 // tools the agent expects, caps the size of their results, and sends the
 // token only to that server. [CheckTools] fails unless the server offers both
