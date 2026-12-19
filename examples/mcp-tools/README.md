@@ -67,10 +67,12 @@ The model sees the tools as `glossary__list_terms` and `glossary__define`.
 address, so the token does not cross a network in the clear.
 
 When `mcpclient` cannot reach a server, or the server refuses the token, it
-logs a warning and registers none of that server's tools. The agent would then
-answer without the glossary, and its answer would still look valid. So
-`cmd/agent` calls `CheckTools` before `Execute`, and exits unless the server
-offers both tools.
+logs a warning and registers none of that server's tools. With a tracer
+provider installed, the span of the failed request also ends with an error
+status and an `error.type`, such as `401` for a refused token. The agent
+would then answer without the glossary, and its answer would still look
+valid. So `cmd/agent` calls `CheckTools` before `Execute`, and exits unless
+the server offers both tools.
 
 ## Running tests
 

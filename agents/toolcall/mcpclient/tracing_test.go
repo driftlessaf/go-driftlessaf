@@ -226,6 +226,23 @@ func TestCallErrorType(t *testing.T) {
 		err:           errors.New("connection reset by peer"),
 		wantErrorType: "_OTHER",
 	}, {
+		name: "transport rejection the SDK reports as a JSON-RPC error",
+		err: fmt.Errorf("sending %q: %w: %w", "tools/call",
+			&jsonrpc.Error{Code: -32005, Message: "rejected by transport"}, errors.New("connection reset by peer")),
+		wantErrorType: "_OTHER",
+	}, {
+		name: "server error beside the SDK's transport rejection",
+		err: fmt.Errorf("sending %q: %w: %w", "tools/call",
+			&jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "bad params"},
+			&jsonrpc.Error{Code: -32005, Message: "rejected by transport"}),
+		wantErrorType: "-32602",
+		wantRPCStatus: "-32602",
+	}, {
+		name:          "server error with an SDK error's code",
+		err:           &jsonrpc.Error{Code: -32005, Message: "quota exhausted"},
+		wantErrorType: "-32005",
+		wantRPCStatus: "-32005",
+	}, {
 		name:          "canceled is not a timeout",
 		err:           context.Canceled,
 		wantErrorType: "_OTHER",

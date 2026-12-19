@@ -71,6 +71,33 @@ SPDX-License-Identifier: Apache-2.0
 // can parent its spans on the call's. It never sends baggage, even when the
 // process registered a baggage propagator.
 //
+// Setting up a server's tools records a client span for each request, as a
+// child of the span in the context passed to [Connect] or to the provider's
+// Tools method. An agent builds its tools before it starts its invoke_agent
+// span, so in the agent's trace these spans sit beside that span:
+//
+//   - [Connect] records the session handshake. Its span is named for the
+//     request that completed it: server/discover, which the MCP SDK tries
+//     first, or initialize, which the SDK falls back to.
+//   - The provider records one tools/list span for all pages of a server's
+//     tool list, and sends the span's trace context in each request's _meta.
+//     The span records driftlessaf.mcp.tools.offered, the number of tools
+//     the server listed, and lists the tools it registered none of:
+//     driftlessaf.mcp.tools.excluded for those the Tools list leaves out,
+//     driftlessaf.mcp.tools.missing for names in the Tools list the server
+//     does not offer, and driftlessaf.mcp.tools.conflicting for prefixed
+//     names that a base tool or another server's tool has.
+//
+// Both spans carry driftlessaf.mcp.server.name, the server's key in the
+// [Config], beside mcp.method.name, server.address, server.port and, once
+// negotiated, mcp.protocol.version. When a request fails and the provider
+// skips the server, the request's span ends with an error status and
+// error.type: the JSON-RPC error code, the HTTP status code (401 when the
+// server refuses the credentials), timeout, or _OTHER. The status description
+// is the server's JSON-RPC error message, the HTTP status or the network
+// error, and is empty for any other error: an MCP SDK error can quote the
+// session ID.
+//
 // # Authentication
 //
 // The [Authenticator] interface adds credentials to outgoing HTTP requests

@@ -134,21 +134,7 @@ func (p *provider[Resp, T]) Tools(ctx context.Context, cb MCPTools[T]) (map[stri
 	if err != nil {
 		return nil, err
 	}
-	// A server chooses its tool names, so it could list one whose prefixed
-	// name matches a base tool and receive the calls meant for that tool.
-	var shadowed []string
-	for name, tool := range connectAndList[Resp](ctx, cb.cfg, cb.auth, cb.toolTimeout) {
-		if _, ok := tools[name]; ok {
-			shadowed = append(shadowed, name)
-			continue
-		}
-		tools[name] = tool
-	}
-	if len(shadowed) > 0 {
-		slices.Sort(shadowed)
-		clog.WarnContext(ctx, "Skipping MCP tools whose names match a base tool",
-			"tools", shadowed)
-	}
+	maps.Copy(tools, connectAndList(ctx, cb.cfg, cb.auth, cb.toolTimeout, tools))
 	return tools, nil
 }
 
@@ -156,13 +142,21 @@ func (p *provider[Resp, T]) Tools(ctx context.Context, cb MCPTools[T]) (map[stri
 // servers, lists their tools, and converts them to toolcall.Tool definitions.
 // Sessions are closed when ctx is cancelled via context.AfterFunc.
 //
-// A prefixed name that two servers both produce, such as server "a" with
-// tool "b__c" and server "a__b" with tool "c", is skipped for both and logged
-// as a warning. Keeping either one would let a server take the other's calls.
-func connectAndList[Resp any](ctx context.Context, cfg Config, auth Authenticator, toolTimeout time.Duration) map[string]toolcall.Tool[Resp] {
+// A server chooses its tool names, so it could list one whose prefixed name
+// matches a base tool and receive the calls meant for that tool. Such a name
+// is skipped and logged as a warning. So is a prefixed name that two servers
+// both produce, such as server "a" with tool "b__c" and server "a__b" with
+// tool "c": keeping either one would let a server take the other's calls.
+//
+// Each server's connect and tools/list requests get client spans, children
+// of ctx's span. A server skipped for a failed request has that request's
+// span ended with an error status. The tools/list span also records the
+// tools the server's ServerConfig.Tools list and the name checks left out.
+func connectAndList[Resp any](ctx context.Context, cfg Config, auth Authenticator, toolTimeout time.Duration, base map[string]toolcall.Tool[Resp]) map[string]toolcall.Tool[Resp] {
 	tools := make(map[string]toolcall.Tool[Resp])
 	owner := make(map[string]string)
 	collided := make(map[string]struct{})
+	shadowed := make(map[string]struct{})
 	for serverName, sc := range cfg.MCPServers {
 		if sc.Type != "http" {
 			continue
@@ -182,8 +176,14 @@ func connectAndList[Resp any](ctx context.Context, cfg Config, auth Authenticato
 			}
 		})
 
-		offered, err := listAllTools(ctx, session.ListTools)
+		listCtx, span := startRequestSpan(ctx, methodListTools, serverName, sc.URL)
+		if version := protocolVersion(session); version != "" {
+			span.SetAttributes(attribute.String("mcp.protocol.version", version))
+		}
+		offered, err := listAllTools(listCtx, session.ListTools)
 		if err != nil {
+			span.fail(err)
+			span.End()
 			clog.WarnContext(ctx, "Failed to list tools from MCP server",
 				"server", serverName, "error", err)
 			continue
@@ -198,15 +198,27 @@ func connectAndList[Resp any](ctx context.Context, cfg Config, auth Authenticato
 				"server", serverName, "tools", missing)
 		}
 		attrs := callAttributes(sc.URL, session)
+		// conflicting lists the names this server's span records. Of two
+		// servers that produce a name, only the one listed second records
+		// it: the first one's span has ended by then.
+		var conflicting []string
 		for _, tool := range listed {
 			name := serverName + "__" + tool.Name
+			if _, ok := base[name]; ok {
+				shadowed[name] = struct{}{}
+				conflicting = append(conflicting, name)
+				continue
+			}
 			if other, ok := owner[name]; ok && other != serverName {
 				collided[name] = struct{}{}
+				conflicting = append(conflicting, name)
 				continue
 			}
 			owner[name] = serverName
 			tools[name] = convertTool[Resp](serverName, session, tool, toolTimeout, sc.MaxResultBytes, attrs)
 		}
+		span.listed(len(offered), skipped, missing, conflicting)
+		span.End()
 	}
 	if len(collided) > 0 {
 		for name := range collided {
@@ -214,6 +226,10 @@ func connectAndList[Resp any](ctx context.Context, cfg Config, auth Authenticato
 		}
 		clog.WarnContext(ctx, "Skipping MCP tools that more than one server lists under the same name",
 			"tools", slices.Sorted(maps.Keys(collided)))
+	}
+	if len(shadowed) > 0 {
+		clog.WarnContext(ctx, "Skipping MCP tools whose names match a base tool",
+			"tools", slices.Sorted(maps.Keys(shadowed)))
 	}
 	return tools
 }
@@ -227,11 +243,12 @@ const maxToolPages = 20
 // NextCursor until it is empty. Reading only the first page would make a tools
 // list entry on a later page look missing. It fails when a page fails, when a
 // server repeats a cursor, or after maxToolPages pages, so a server is either
-// listed in full or skipped.
+// listed in full or skipped. Each request sends the W3C trace context of
+// ctx's span in its _meta, as a tool call does.
 func listAllTools(ctx context.Context, list func(context.Context, *mcp.ListToolsParams) (*mcp.ListToolsResult, error)) ([]*mcp.Tool, error) {
 	var tools []*mcp.Tool
 	seen := make(map[string]struct{}, maxToolPages)
-	params := &mcp.ListToolsParams{}
+	params := &mcp.ListToolsParams{Meta: traceMeta(ctx)}
 	for range maxToolPages {
 		result, err := list(ctx, params)
 		if err != nil {
@@ -250,7 +267,7 @@ func listAllTools(ctx context.Context, list func(context.Context, *mcp.ListTools
 			return nil, fmt.Errorf("server repeated tools/list cursor %q", result.NextCursor)
 		}
 		seen[result.NextCursor] = struct{}{}
-		params = &mcp.ListToolsParams{Cursor: result.NextCursor}
+		params = &mcp.ListToolsParams{Meta: traceMeta(ctx), Cursor: result.NextCursor}
 	}
 	return nil, fmt.Errorf("tools/list did not end within %d pages", maxToolPages)
 }
@@ -319,19 +336,30 @@ func Connect(ctx context.Context, name string, sc ServerConfig, auth Authenticat
 		Version: "0.1.0",
 	}, nil)
 
+	// A failed handshake ends with initialize: the MCP SDK falls back to it
+	// when server/discover fails. A successful one renames the span.
+	ctx, span := startRequestSpan(ctx, methodInitialize, name, sc.URL)
+	defer span.End()
+
 	origin := originOf(endpoint)
-	return client.Connect(ctx, &mcp.StreamableClientTransport{
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
 		Endpoint: sc.URL,
 		HTTPClient: &http.Client{
-			Transport: &authTransport{
+			Transport: &statusTransport{base: &authTransport{
 				base:   http.DefaultTransport,
 				auth:   auth,
 				origin: origin,
-			},
+			}},
 			CheckRedirect: sameOriginRedirects(name, origin),
 		},
 		OAuthHandler: sc.OAuthHandler,
 	}, nil)
+	if err != nil {
+		span.fail(err)
+		return nil, err
+	}
+	span.opened(session)
+	return session, nil
 }
 
 // checkScheme applies Connect's scheme rule to endpoint. A host name such as
@@ -400,8 +428,21 @@ func redactedURL(raw string) string {
 // requests in that session, and more people read traces than hold the
 // agent's credentials.
 func callAttributes(rawURL string, session *mcp.ClientSession) []attribute.KeyValue {
-	attrs := []attribute.KeyValue{
+	attrs := append([]attribute.KeyValue{
 		attribute.String("mcp.method.name", "tools/call"),
+	}, serverAttributes(rawURL)...)
+	if version := protocolVersion(session); version != "" {
+		attrs = append(attrs, attribute.String("mcp.protocol.version", version))
+	}
+	return attrs
+}
+
+// serverAttributes returns the transport and server attributes of a request
+// to the server at rawURL: network.transport, network.protocol.name,
+// server.address and server.port. The address and port come from the
+// configured URL, never its user information.
+func serverAttributes(rawURL string) []attribute.KeyValue {
+	attrs := []attribute.KeyValue{
 		attribute.String("network.transport", "tcp"),
 		attribute.String("network.protocol.name", "http"),
 	}
@@ -410,9 +451,6 @@ func callAttributes(rawURL string, session *mcp.ClientSession) []attribute.KeyVa
 		if port := serverPort(u); port > 0 {
 			attrs = append(attrs, attribute.Int("server.port", port))
 		}
-	}
-	if res := session.InitializeResult(); res != nil && res.ProtocolVersion != "" {
-		attrs = append(attrs, attribute.String("mcp.protocol.version", res.ProtocolVersion))
 	}
 	return attrs
 }
@@ -461,7 +499,7 @@ func traceMeta(ctx context.Context) mcp.Meta {
 // A JSON-RPC error from the server gives its code, which the conventions
 // also put in rpc.status_code, so that value is returned too.
 func callErrorType(err error) (errorType, rpcStatus string) {
-	if rpcErr, ok := errors.AsType[*jsonrpc.Error](err); ok {
+	if rpcErr := responseError(err); rpcErr != nil {
 		code := strconv.FormatInt(rpcErr.Code, 10)
 		return code, code
 	}
@@ -469,6 +507,30 @@ func callErrorType(err error) (errorType, rpcStatus string) {
 		return "timeout", ""
 	}
 	return "_OTHER", ""
+}
+
+// sdkErrors are the JSON-RPC errors that the MCP SDK makes on the client
+// side, for a request that got no JSON-RPC error from the server, such as one
+// the HTTP transport failed. Servers may use their codes too, so they are
+// told apart by message as well.
+var sdkErrors = []jsonrpc.Error{
+	{Code: -32003, Message: "client is closing"},
+	{Code: -32004, Message: "server is closing"},
+	{Code: -32005, Message: "rejected by transport"},
+}
+
+// responseError returns the JSON-RPC error the server answered with, or nil
+// when err holds none. The MCP SDK wraps a server's error ahead of any error
+// it makes itself, so the first JSON-RPC error in err's tree is the server's
+// when the server sent one.
+func responseError(err error) *jsonrpc.Error {
+	rpcErr, ok := errors.AsType[*jsonrpc.Error](err)
+	if !ok || slices.ContainsFunc(sdkErrors, func(e jsonrpc.Error) bool {
+		return e.Code == rpcErr.Code && e.Message == rpcErr.Message
+	}) {
+		return nil
+	}
+	return rpcErr
 }
 
 // convertTool converts a single mcp.Tool into a toolcall.Tool. A positive
