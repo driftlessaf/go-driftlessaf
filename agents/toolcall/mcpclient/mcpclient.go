@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
@@ -42,6 +43,14 @@ type ServerConfig struct {
 	// URL is the server endpoint for HTTP transport. Credentials go only to
 	// this URL's scheme, host and port.
 	URL string `json:"url"`
+
+	// AllowPlainHTTP lets [Connect] use an http URL whose host is not a
+	// loopback IP address. Over plain http, the Authenticator's credentials
+	// and every tool call cross the network unencrypted, so set it only for
+	// a server that the caller reaches over a private network. Only Go code
+	// can set it: a JSON config, such as .mcp.json or one in an environment
+	// variable, cannot.
+	AllowPlainHTTP bool `json:"-"`
 
 	// Tools, when set, names the only tools to register from this server.
 	// A tool the server adds later stays off until it is listed here. Unset
@@ -110,7 +119,9 @@ var _ toolcall.ToolProvider[any, MCPTools[any]] = (*provider[any, any])(nil)
 
 // NewProvider creates a ToolProvider that adds MCP server tools on top of
 // the base provider's tools. MCP connections are deferred until Tools is
-// called; only Config entries with Type "http" are used.
+// called; only Config entries with Type "http" are used. Each server
+// connects through [Connect], so a URL Connect refuses registers no tools and
+// is logged as a warning.
 //
 // A base provider tool keeps its handler: an MCP tool with the same name is
 // skipped and logged as a warning.
@@ -281,10 +292,9 @@ func allowedTools(offered []*mcp.Tool, allow []string) (kept []*mcp.Tool, skippe
 // sc.Tools or sc.MaxResultBytes, which govern the tools NewProvider
 // registers. The caller closes the session.
 //
-// Connect accepts a plain http URL, and auth then sends its credentials in
-// plain text. [LoadConfig] and [Config.EnvDecode] refuse a URL that does not
-// use https. A caller that builds a ServerConfig itself checks the scheme,
-// unless the network path to the server is private.
+// Connect refuses a URL that does not use https, before it sends any
+// request. It allows plain http in two cases: the host is a loopback IP
+// address, as for a local or test server, or sc.AllowPlainHTTP is set.
 func Connect(ctx context.Context, name string, sc ServerConfig, auth Authenticator) (*mcp.ClientSession, error) {
 	if sc.Type != "http" {
 		return nil, fmt.Errorf("server %q: transport type %q is not supported, only \"http\"", name, sc.Type)
@@ -296,6 +306,9 @@ func Connect(ctx context.Context, name string, sc ServerConfig, auth Authenticat
 	}
 	if endpoint.Scheme == "" || endpoint.Host == "" {
 		return nil, fmt.Errorf("server %q: URL needs a scheme and a host", name)
+	}
+	if err := checkScheme(name, endpoint, sc.AllowPlainHTTP); err != nil {
+		return nil, err
 	}
 	if auth == nil {
 		auth = Anonymous
@@ -319,6 +332,26 @@ func Connect(ctx context.Context, name string, sc ServerConfig, auth Authenticat
 		},
 		OAuthHandler: sc.OAuthHandler,
 	}, nil)
+}
+
+// checkScheme applies Connect's scheme rule to endpoint. A host name such as
+// localhost does not count as loopback: a resolver can map it to any
+// address. The error leaves out the URL, which may hold a password.
+func checkScheme(name string, endpoint *url.URL, allowPlainHTTP bool) error {
+	switch endpoint.Scheme {
+	case "https":
+		return nil
+	case "http":
+		if allowPlainHTTP {
+			return nil
+		}
+		if addr, err := netip.ParseAddr(endpoint.Hostname()); err == nil && addr.IsLoopback() {
+			return nil
+		}
+		return fmt.Errorf("server %q: plain http would send credentials and tool calls unencrypted; use https, or set ServerConfig.AllowPlainHTTP for a server on a private network", name)
+	default:
+		return fmt.Errorf("server %q: URL scheme %q is not supported, only \"https\" or \"http\"", name, endpoint.Scheme)
+	}
 }
 
 // maxRedirects is net/http's default limit on redirects, which a

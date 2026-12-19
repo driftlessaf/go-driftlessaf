@@ -33,8 +33,9 @@ func LoadConfig(fsys fs.FS) (Config, error) {
 
 // validateConfig returns an error if any HTTP server URL does not use HTTPS,
 // if a server's tools list is empty, names a tool twice, or holds a blank
-// name, or if its result cap is negative. Direct Config construction (e.g. in
-// tests) bypasses this check intentionally.
+// name, or if its result cap is negative. Unlike Connect, it refuses plain
+// http even to a loopback IP address. A Config built in Go skips this check,
+// and only Connect's scheme rule applies to it.
 func validateConfig(cfg Config) error {
 	for name, sc := range cfg.MCPServers {
 		if err := validateTools(sc.Tools); err != nil {

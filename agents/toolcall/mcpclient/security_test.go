@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"maps"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -20,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"chainguard.dev/driftlessaf/agents/agenttrace"
@@ -485,6 +487,231 @@ func TestConnectRefusesBadURL(t *testing.T) {
 				t.Errorf("Connect error quotes the password: %v", err)
 			}
 		})
+	}
+}
+
+func TestCheckScheme(t *testing.T) {
+	name := fmt.Sprintf("server-%d", rand.Int64())
+	password := fmt.Sprintf("password-%d", rand.Int64())
+	const optIn = "AllowPlainHTTP"
+
+	tests := []struct {
+		name  string
+		url   string
+		allow bool
+		// wantErr is text the error must hold; empty means no error.
+		wantErr string
+	}{{
+		name: "https host name",
+		url:  "https://mcp.example.com/mcp",
+	}, {
+		name: "https private IP address",
+		url:  "https://10.0.0.1/mcp",
+	}, {
+		name: "http loopback IPv4 address",
+		url:  "http://127.0.0.1:8080/mcp",
+	}, {
+		name: "http address elsewhere in 127.0.0.0/8",
+		url:  "http://127.0.0.53/mcp",
+	}, {
+		name: "http loopback IPv6 address",
+		url:  "http://[::1]:8080/mcp",
+	}, {
+		name:    "http localhost refused",
+		url:     "http://localhost:8080/mcp",
+		wantErr: optIn,
+	}, {
+		name:    "http host name refused",
+		url:     "http://mcp.example.com/mcp",
+		wantErr: optIn,
+	}, {
+		name:    "http private IP address refused",
+		url:     "http://user:" + password + "@10.0.0.1/mcp",
+		wantErr: optIn,
+	}, {
+		name:    "http unspecified address refused",
+		url:     "http://0.0.0.0:8080/mcp",
+		wantErr: optIn,
+	}, {
+		name:    "upper-case http scheme refused",
+		url:     "HTTP://10.0.0.1/mcp",
+		wantErr: optIn,
+	}, {
+		name:  "http host name with the opt-in",
+		url:   "http://mcp-server.internal.svc/mcp",
+		allow: true,
+	}, {
+		name:  "http private IP address with the opt-in",
+		url:   "http://10.0.0.1/mcp",
+		allow: true,
+	}, {
+		name:    "other scheme refused",
+		url:     "ftp://mcp.example.com/mcp",
+		wantErr: `"ftp" is not supported`,
+	}, {
+		name:    "other scheme refused with the opt-in",
+		url:     "ws://mcp.example.com/mcp",
+		allow:   true,
+		wantErr: `"ws" is not supported`,
+	}}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			endpoint, err := url.Parse(tt.url)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = checkScheme(name, endpoint, tt.allow)
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("checkScheme: got = %v, wanted no error", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("checkScheme: got = nil, wanted an error holding %q", tt.wantErr)
+			}
+			msg := err.Error()
+			for _, want := range []string{fmt.Sprintf("%q", name), tt.wantErr} {
+				if !strings.Contains(msg, want) {
+					t.Errorf("checkScheme error: got = %q, wanted it to hold %q", msg, want)
+				}
+			}
+			if strings.Contains(msg, password) {
+				t.Errorf("checkScheme error quotes the password: %q", msg)
+			}
+		})
+	}
+}
+
+// TestConnectPlainHTTP checks that Connect, and NewProvider through it,
+// refuse plain http to a host that is not a loopback IP address before any
+// request is sent, and that AllowPlainHTTP lifts the refusal. The server
+// listens on a loopback address. The refused URL names it as localhost,
+// which the rule does not treat as loopback, so a request that got through
+// would reach the server and be counted.
+func TestConnectPlainHTTP(t *testing.T) {
+	tests := []struct {
+		name string
+		// host replaces the server's host in its URL; empty keeps the
+		// loopback IP address the server listens on.
+		host        string
+		allow       bool
+		wantRefused bool
+	}{{
+		name:        "host name refused by default",
+		host:        "localhost",
+		wantRefused: true,
+	}, {
+		name:  "host name accepted with the opt-in",
+		host:  "localhost",
+		allow: true,
+	}, {
+		name: "loopback IP address accepted without the opt-in",
+	}}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			name := fmt.Sprintf("server-%d", rand.Int64())
+			auth := &bearerAuth{token: fmt.Sprintf("token-%d", rand.Int64())}
+			rec := &headerRecorder{next: streamable(echoServer(t))}
+			ts := httptest.NewServer(rec)
+			t.Cleanup(ts.Close)
+			u, err := url.Parse(ts.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.host != "" {
+				u.Host = net.JoinHostPort(tt.host, u.Port())
+			}
+			u.Path = "/mcp"
+			sc := ServerConfig{Type: "http", URL: u.String(), AllowPlainHTTP: tt.allow}
+
+			session, err := Connect(t.Context(), name, sc, auth)
+			if err == nil {
+				t.Cleanup(func() { _ = session.Close() })
+			}
+			if refused := err != nil; refused != tt.wantRefused {
+				t.Fatalf("Connect error: got = %v, wanted refused = %v", err, tt.wantRefused)
+			}
+			if err != nil && !strings.Contains(err.Error(), "AllowPlainHTTP") {
+				t.Errorf("Connect error: got = %v, wanted the plain http refusal", err)
+			}
+
+			tools, err := NewProvider(toolcall.NewEmptyToolsProvider[any]()).Tools(t.Context(),
+				NewTools(toolcall.EmptyTools{}, Config{MCPServers: map[string]ServerConfig{name: sc}}, WithAuth[toolcall.EmptyTools](auth)))
+			if err != nil {
+				t.Fatalf("Tools: %v", err)
+			}
+			if _, registered := tools[name+"__echo"]; registered == tt.wantRefused {
+				t.Errorf("provider registered %s__echo: got = %v, wanted = %v", name, registered, !tt.wantRefused)
+			}
+
+			requests := len(rec.authorizations())
+			if !tt.wantRefused {
+				if requests == 0 {
+					t.Error("requests the server saw: got = 0, wanted some")
+				}
+				return
+			}
+			if requests != 0 {
+				t.Errorf("requests the server saw: got = %d, wanted = 0", requests)
+			}
+			if n := auth.callCount(); n != 0 {
+				t.Errorf("AddAuth calls: got = %d, wanted = 0", n)
+			}
+		})
+	}
+}
+
+// TestJSONCannotSetAllowPlainHTTP checks that no JSON key sets
+// AllowPlainHTTP through any way this package decodes a Config, so neither
+// an .mcp.json file nor an environment variable can turn on plain http.
+func TestJSONCannotSetAllowPlainHTTP(t *testing.T) {
+	decoders := []struct {
+		name   string
+		decode func(data []byte) (Config, error)
+	}{{
+		name: "json.Unmarshal",
+		decode: func(data []byte) (Config, error) {
+			var cfg Config
+			err := json.Unmarshal(data, &cfg)
+			return cfg, err
+		},
+	}, {
+		name: "EnvDecode",
+		decode: func(data []byte) (Config, error) {
+			var cfg Config
+			err := cfg.EnvDecode(string(data))
+			return cfg, err
+		},
+	}, {
+		name: "LoadConfig",
+		decode: func(data []byte) (Config, error) {
+			return LoadConfig(fstest.MapFS{".mcp.json": {Data: data}})
+		},
+	}}
+	// encoding/json matches a key to a field name without regard to case,
+	// and "-" is the key that a json:"-," tag would give the field.
+	keys := []string{"AllowPlainHTTP", "allowPlainHTTP", "allowplainhttp", "-"}
+
+	for _, dec := range decoders {
+		for _, key := range keys {
+			t.Run(dec.name+"/"+key, func(t *testing.T) {
+				data := fmt.Sprintf(`{"mcpServers":{"s":{"type":"http","url":"https://mcp.example.com/mcp",%q:true}}}`, key)
+				cfg, err := dec.decode([]byte(data))
+				if err != nil {
+					t.Fatalf("decode: %v", err)
+				}
+				sc, ok := cfg.MCPServers["s"]
+				if !ok {
+					t.Fatalf("server %q missing from %v", "s", cfg.MCPServers)
+				}
+				if sc.AllowPlainHTTP {
+					t.Errorf("AllowPlainHTTP: got = true from key %q, wanted = false", key)
+				}
+			})
+		}
 	}
 }
 

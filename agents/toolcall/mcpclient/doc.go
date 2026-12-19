@@ -13,8 +13,13 @@ SPDX-License-Identifier: Apache-2.0
 // with Type "http" (Streamable HTTP) are supported. [LoadConfig] reads an
 // .mcp.json file, and a Config decodes from an environment variable through
 // its EnvDecode method; both refuse a server URL that does not use https.
-// [Connect] does not check the scheme. A caller that builds a [ServerConfig]
-// itself checks it when the network path to the server is not private.
+//
+// A [ServerConfig] built in Go must use https too, unless its host is a
+// loopback IP address, such as a local or test server. A server on a private
+// network that serves plain http needs the ServerConfig's AllowPlainHTTP
+// field, which a JSON config cannot set. [Connect] applies this rule before
+// it sends any request. The provider connects through Connect, so the rule
+// applies to [NewProvider] too.
 //
 // No network connections are made until the provider's Tools method is called.
 // At that point, the provider connects to each configured MCP server, lists

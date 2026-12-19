@@ -1076,6 +1076,14 @@ func TestConfigEnvDecode(t *testing.T) {
 		input:   `{"mcpServers":{"s":{"type":"http","url":"http://example.com/"}}}`,
 		wantErr: true,
 	}, {
+		name:    "http URL with an AllowPlainHTTP key rejected",
+		input:   `{"mcpServers":{"s":{"type":"http","url":"http://example.com/","AllowPlainHTTP":true}}}`,
+		wantErr: true,
+	}, {
+		name:    "http URL to a loopback IP address rejected",
+		input:   `{"mcpServers":{"s":{"type":"http","url":"http://127.0.0.1:8080/"}}}`,
+		wantErr: true,
+	}, {
 		name:  "non-http type allows http URL",
 		input: `{"mcpServers":{"s":{"type":"stdio"}}}`,
 		check: func(t *testing.T, cfg Config) {
@@ -1118,6 +1126,10 @@ func TestLoadConfig(t *testing.T) {
 	}, {
 		name:    "http URL rejected",
 		content: `{"mcpServers":{"s":{"type":"http","url":"http://example.com/"}}}`,
+		wantErr: true,
+	}, {
+		name:    "http URL with an AllowPlainHTTP key rejected",
+		content: `{"mcpServers":{"s":{"type":"http","url":"http://example.com/","AllowPlainHTTP":true}}}`,
 		wantErr: true,
 	}, {
 		name:    "non-http type with http URL accepted",
