@@ -8,9 +8,8 @@ SPDX-License-Identifier: Apache-2.0
 //
 // [NewServer] lists a [toolcall.ToolProvider]'s tools once and converts
 // them; [FromTools] converts a tool map directly. Each tool's parameters
-// become its input schema, its annotations become MCP hints, and each call
-// runs the tool's handler under its own [agenttrace] trace, with a response
-// carrying an "error" key reported as an MCP tool error.
+// become its input schema, its annotations become MCP hints, and a response
+// carrying an "error" key is reported as an MCP tool error.
 //
 // A stdio server, as a CLI registers with an MCP client:
 //
@@ -22,6 +21,23 @@ SPDX-License-Identifier: Apache-2.0
 //
 // The returned server is safe for concurrent use: the MCP SDK may run
 // several tool calls at once, so tool handlers must be too.
+//
+// # Tracing
+//
+// Each tools/call gets an OpenTelemetry server span from the global tracer
+// provider. The span follows the semantic conventions for MCP: it is named
+// "tools/call <tool>" and carries mcp.method.name, gen_ai.tool.name and
+// gen_ai.operation.name. A failed call adds error.type and an error status.
+//
+// The span's parent is the W3C trace context (traceparent, tracestate) that
+// the client sent in the request's _meta, so the call joins the caller's
+// trace. The span already on the handler's context, such as an HTTP server
+// span, becomes a link. Without trace context in _meta, that span, if any,
+// is the parent. Baggage in _meta is ignored.
+//
+// The tool's handler runs under the span, with an [agenttrace.Trace] that no
+// tracer records. Tool call spans the handler starts are children of the
+// server span. The server writes no agent trace or log line per call.
 //
 // # Streamable HTTP
 //

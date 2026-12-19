@@ -117,41 +117,45 @@ func mcpTool(def toolcall.Definition) *mcp.Tool {
 	return t
 }
 
-// mcpHandler creates an mcp.ToolHandler from a unified tool.
+// mcpHandler creates an mcp.ToolHandler from a unified tool. Each call runs
+// under its own server span; see startCallSpan.
 func mcpHandler(tool toolcall.Tool[any]) mcp.ToolHandler {
 	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		ctx, span := startCallSpan(ctx, tool.Def.Name, req.Params.Meta)
+		defer span.End()
+
 		var args map[string]any
 		if req.Params.Arguments != nil {
 			if err := json.Unmarshal(req.Params.Arguments, &args); err != nil {
-				return errorResult("failed to parse tool arguments: %v", err), nil
+				result := errorResult("failed to parse tool arguments: %v", err)
+				failCallSpan(span, result.GetError())
+				return result, nil
 			}
 		}
 		if args == nil {
 			args = make(map[string]any)
 		}
 
-		trace, done := agenttrace.StartTrace[any](ctx, "mcp-tool-call")
-		var result any
 		resp := tool.Handler(ctx, toolcall.ToolCall{
 			// TODO: go-sdk does not surface the JSON-RPC request id to tool
-			// handlers, so the tool name stands in for the call id. Calls
-			// to one tool within a trace are therefore indistinguishable by
-			// ID; each MCP call gets its own trace, which bounds the damage.
+			// handlers, so the tool name stands in for the call id and the
+			// span has no jsonrpc.request.id. Each call gets its own trace,
+			// so an ID only has to be unique within one call.
 			ID:   req.Params.Name,
 			Name: req.Params.Name,
 			Args: args,
-		}, trace, &result)
+		}, agenttrace.NewToolCallTrace[any](ctx), new(any))
 
-		// Complete the trace with the call's real outcome so failure
-		// monitoring on root traces sees tool errors and response
-		// serialization failures, not a blanket success.
+		// Record tool errors and response serialization failures on the
+		// span, so that failure monitoring does not count them as successes.
 		callResult := toCallToolResult(resp)
-		traceErr := callResult.GetError()
-		if callResult.IsError && traceErr == nil {
-			traceErr = fmt.Errorf("tool %q failed: %v", req.Params.Name, resp["error"])
+		if callResult.IsError {
+			err := callResult.GetError()
+			if err == nil {
+				err = fmt.Errorf("tool %q failed: %v", req.Params.Name, resp["error"])
+			}
+			failCallSpan(span, err)
 		}
-		done(result, traceErr)
-
 		return callResult, nil
 	}
 }

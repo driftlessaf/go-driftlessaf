@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
-	"sync/atomic"
 	"testing"
 
 	"chainguard.dev/driftlessaf/agents/agenttrace"
@@ -220,62 +219,6 @@ func TestMcpHandlerMissingParam(t *testing.T) {
 	}
 	if !result.IsError {
 		t.Error("result.IsError for missing parameter: got = false, want = true")
-	}
-}
-
-// TestMcpHandlerCompletesTrace checks the per-call trace is recorded — so
-// tool calls served over MCP reach the tracer instead of leaking open spans —
-// and that the recorded trace carries the call's real outcome: failed tool
-// responses and response serialization failures record a non-nil error.
-func TestMcpHandlerCompletesTrace(t *testing.T) {
-	t.Parallel()
-	for _, tt := range []struct {
-		name    string
-		resp    map[string]any
-		wantErr bool
-	}{{
-		name: "success",
-		resp: map[string]any{"pong": true},
-	}, {
-		name:    "tool error response",
-		resp:    map[string]any{"error": "boom"},
-		wantErr: true,
-	}, {
-		name:    "unserializable response",
-		resp:    map[string]any{"bad": make(chan int)},
-		wantErr: true,
-	}} {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			var recorded atomic.Int32
-			ctx := agenttrace.WithTracer(t.Context(), agenttrace.ByCode[any](func(tr *agenttrace.Trace[any]) {
-				recorded.Add(1)
-				if len(tr.ToolCalls) != 1 || tr.ToolCalls[0].Name != "ping" {
-					t.Errorf("trace tool calls: %+v", tr.ToolCalls)
-				}
-				if gotErr := tr.Error != nil; gotErr != tt.wantErr {
-					t.Errorf("trace error: got = %v, want error = %v", tr.Error, tt.wantErr)
-				}
-			}))
-			handler := mcpHandler(toolcall.Tool[any]{
-				Def: toolcall.Definition{Name: "ping"},
-				Handler: func(_ context.Context, call toolcall.ToolCall, trace *agenttrace.Trace[any], _ *any) map[string]any {
-					tc := trace.StartToolCall(call.ID, call.Name, call.Args)
-					tc.Complete(tt.resp, nil)
-					return tt.resp
-				},
-			})
-			result, err := handler(ctx, &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "ping"}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if result.IsError != tt.wantErr {
-				t.Errorf("result.IsError: got = %v, want = %v", result.IsError, tt.wantErr)
-			}
-			if got := recorded.Load(); got != 1 {
-				t.Errorf("traces recorded: got = %d, want = 1", got)
-			}
-		})
 	}
 }
 
