@@ -6,6 +6,7 @@ SPDX-License-Identifier: Apache-2.0
 package agenttrace
 
 import (
+	"cmp"
 	"context"
 	"maps"
 	"slices"
@@ -121,6 +122,7 @@ const (
 	nameFnKey           contextKey = "name_fn"
 	payloadsEnabledKey  contextKey = "payloads_enabled"
 	emitPayloadsKey     contextKey = "emit_payloads_enabled"
+	toolPayloadLimitKey contextKey = "tool_payload_limit"
 )
 
 // WithExecutionContext layers non-zero fields from execCtx onto any
@@ -243,6 +245,31 @@ func payloadsEnabledFrom(ctx context.Context) bool {
 // purposes. See WithEmitPayloads.
 func GetPayloadsEnabled(ctx context.Context) bool {
 	return payloadsEnabledFrom(ctx)
+}
+
+// WithToolPayloadLimit returns a context that caps each tool payload attribute
+// of an execute_tool span at maxBytes: the arguments (gen_ai.input.messages),
+// the result (gen_ai.output.messages) and the model's reasoning
+// (driftlessaf.tool.reasoning). A longer value is cut on a UTF-8 boundary, and
+// the span records the value's original length in
+// driftlessaf.tool.arguments.original_bytes,
+// driftlessaf.tool.result.original_bytes or
+// driftlessaf.tool.reasoning.original_bytes, plus
+// driftlessaf.payload.truncated=true. A maxBytes of zero or less selects the
+// default of 16 KiB.
+//
+// The cap applies only when WithPayloadsEnabled is on, and only to span
+// attributes: ToolCall.Params, ToolCall.Result and the trace record built
+// from them keep the full values. Set it on the context passed to StartTrace.
+func WithToolPayloadLimit(ctx context.Context, maxBytes int) context.Context {
+	return context.WithValue(ctx, toolPayloadLimitKey, maxBytes)
+}
+
+// toolPayloadLimitFrom returns the cap stored in ctx by WithToolPayloadLimit,
+// or defaultToolPayloadLimit when none is set or it is below one.
+func toolPayloadLimitFrom(ctx context.Context) int {
+	limit, _ := ctx.Value(toolPayloadLimitKey).(int)
+	return cmp.Or(max(limit, 0), defaultToolPayloadLimit)
 }
 
 // WithEmitPayloads overrides, for CloudEvent emission only, whether the event

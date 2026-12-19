@@ -33,6 +33,20 @@ import (
 // with a driftlessaf.payload.truncated=true marker.
 const maxPayloadBytes = 64 * 1024
 
+// defaultToolPayloadLimit is the byte cap on each tool payload attribute when
+// WithToolPayloadLimit sets none. It is below maxPayloadBytes because a trace
+// carries one prompt on its root span but arguments and a result on every
+// execute_tool span.
+const defaultToolPayloadLimit = 16 * 1024
+
+// Attributes that record a tool payload's original byte length when
+// capToolPayload cuts it.
+const (
+	attrToolArgumentsOriginalBytes = "driftlessaf.tool.arguments.original_bytes"
+	attrToolResultOriginalBytes    = "driftlessaf.tool.result.original_bytes"
+	attrToolReasoningOriginalBytes = "driftlessaf.tool.reasoning.original_bytes"
+)
+
 // Legacy gen_ai.system compatibility values. Executors retain these while
 // downstream consumers migrate to canonical gen_ai.provider.name attribution.
 const (
@@ -527,6 +541,53 @@ func truncatePayload(s string) (string, bool) {
 	return s[:maxPayloadBytes], true
 }
 
+// capToolPayload returns the span attributes for one tool payload: value
+// under key, cut to at most limit bytes. A cut value also gets its original
+// byte length under sizeKey and the driftlessaf.payload.truncated marker.
+func capToolPayload(key, sizeKey, value string, limit int) []attribute.KeyValue {
+	if len(value) <= limit {
+		return []attribute.KeyValue{attribute.String(key, value)}
+	}
+	return []attribute.KeyValue{
+		attribute.String(key, truncateUTF8(value, limit)),
+		attribute.Int(sizeKey, len(value)),
+		attribute.Bool("driftlessaf.payload.truncated", true),
+	}
+}
+
+// truncateUTF8 returns the longest prefix of s that is at most n bytes long
+// and does not end inside a multi-byte UTF-8 sequence. A string attribute
+// that is not valid UTF-8 can fail the OTLP export of its whole batch.
+func truncateUTF8(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+// toolCallAttributes returns the attributes that identify a tool call on its
+// execute_tool span. tool.name and tool.id repeat the gen_ai.tool.* values
+// for readers that still query those keys; drop them once those readers read
+// gen_ai.tool.*. gen_ai.tool.type is "function"
+// because the agent process runs every tool it traces here. The GenAI
+// conventions set gen_ai.tool.call.id only when the model supplied an ID.
+func toolCallAttributes(id, name string) []attribute.KeyValue {
+	attrs := []attribute.KeyValue{
+		attribute.String("gen_ai.operation.name", "execute_tool"),
+		attribute.String("gen_ai.tool.name", name),
+		attribute.String("gen_ai.tool.type", "function"),
+		attribute.String("tool.name", name),
+		attribute.String("tool.id", id),
+	}
+	if id != "" {
+		attrs = append(attrs, attribute.String("gen_ai.tool.call.id", id))
+	}
+	return attrs
+}
+
 // Context returns the context the trace was created with. Eval callbacks
 // run after Complete() and historically derived from context.Background()
 // to detach from any cancellation/deadline on the original request, but
@@ -936,29 +997,22 @@ func (t *Trace[T]) StartToolCall(id, name string, params map[string]any) *ToolCa
 	parentCtx := t.ctx
 	t.mu.Unlock()
 
-	spanAttrs := []oteltrace.SpanStartOption{
-		oteltrace.WithAttributes(
-			attribute.String("gen_ai.operation.name", "execute_tool"),
-			attribute.String("tool.name", name),
-			attribute.String("tool.id", id),
-		),
-	}
+	attrs := toolCallAttributes(id, name)
 
+	// Only the span attributes are capped: the ToolCall keeps the full
+	// params for the trace record.
 	if payloadsEnabledFrom(parentCtx) {
+		limit := toolPayloadLimitFrom(parentCtx)
 		if paramsJSON, err := json.Marshal(params); err == nil {
-			spanAttrs = append(spanAttrs, oteltrace.WithAttributes(
-				attribute.String("gen_ai.input.messages", string(paramsJSON)),
-			))
+			attrs = append(attrs, capToolPayload("gen_ai.input.messages", attrToolArgumentsOriginalBytes, string(paramsJSON), limit)...)
 		}
 
 		if reasoning, ok := params["reasoning"].(string); ok && reasoning != "" {
-			spanAttrs = append(spanAttrs, oteltrace.WithAttributes(
-				attribute.String("driftlessaf.tool.reasoning", reasoning),
-			))
+			attrs = append(attrs, capToolPayload("driftlessaf.tool.reasoning", attrToolReasoningOriginalBytes, reasoning, limit)...)
 		}
 	}
 
-	ctx, span := tr.Start(parentCtx, "execute_tool "+name, spanAttrs...)
+	ctx, span := tr.Start(parentCtx, "execute_tool "+name, oteltrace.WithAttributes(attrs...))
 
 	return &ToolCall[T]{
 		ID:        id,
@@ -1002,12 +1056,7 @@ func (t *Trace[T]) badToolCall(id, name string, params map[string]any, err error
 	parentCtx := t.ctx
 	t.mu.Unlock()
 
-	attrs := []attribute.KeyValue{
-		attribute.String("gen_ai.operation.name", "execute_tool"),
-		attribute.String("tool.name", name),
-		attribute.String("tool.id", id),
-		attribute.String("error", err.Error()),
-	}
+	attrs := append(toolCallAttributes(id, name), attribute.String("error", err.Error()))
 	if recoverable {
 		attrs = append(attrs, attribute.Bool("driftlessaf.tool.recoverable", true))
 	}
@@ -1046,9 +1095,9 @@ func (tc *ToolCall[T]) Complete(result any, err error) {
 			span.RecordError(err)
 			span.SetStatus(codes.Error, err.Error())
 		} else {
-			if result != nil && payloadsEnabledFrom(trace.Context()) {
+			if traceCtx := trace.Context(); result != nil && payloadsEnabledFrom(traceCtx) {
 				if resultJSON, marshalErr := json.Marshal(result); marshalErr == nil {
-					span.SetAttributes(attribute.String("gen_ai.output.messages", string(resultJSON)))
+					span.SetAttributes(capToolPayload("gen_ai.output.messages", attrToolResultOriginalBytes, string(resultJSON), toolPayloadLimitFrom(traceCtx))...)
 				}
 			}
 			span.SetStatus(codes.Ok, "")

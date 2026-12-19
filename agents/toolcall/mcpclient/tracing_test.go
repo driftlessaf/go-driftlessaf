@@ -145,6 +145,9 @@ func TestToolCallSpanAttributes(t *testing.T) {
 
 			want := map[string]any{
 				"gen_ai.operation.name": "execute_tool",
+				"gen_ai.tool.name":      name,
+				"gen_ai.tool.call.id":   "call-" + tt.tool,
+				"gen_ai.tool.type":      "function",
 				"tool.name":             name,
 				"tool.id":               "call-" + tt.tool,
 				"mcp.method.name":       "tools/call",

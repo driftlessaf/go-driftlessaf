@@ -248,6 +248,9 @@ func TestToolCallPayloadPolicy(t *testing.T) {
 			payloadsEnabled: true,
 			want: map[string]any{
 				"gen_ai.operation.name":      "execute_tool",
+				"gen_ai.tool.name":           "read_logs",
+				"gen_ai.tool.call.id":        "call-1",
+				"gen_ai.tool.type":           "function",
 				"tool.name":                  "read_logs",
 				"tool.id":                    "call-1",
 				"gen_ai.input.messages":      `{"path":"/private/build.log","reasoning":"inspect the failed step"}`,
@@ -259,6 +262,9 @@ func TestToolCallPayloadPolicy(t *testing.T) {
 			name: "disabled",
 			want: map[string]any{
 				"gen_ai.operation.name": "execute_tool",
+				"gen_ai.tool.name":      "read_logs",
+				"gen_ai.tool.call.id":   "call-1",
+				"gen_ai.tool.type":      "function",
 				"tool.name":             "read_logs",
 				"tool.id":               "call-1",
 			},
@@ -302,6 +308,9 @@ func TestToolCallSetAttributes(t *testing.T) {
 	}
 	want := map[string]any{
 		"gen_ai.operation.name": "execute_tool",
+		"gen_ai.tool.name":      "search",
+		"gen_ai.tool.call.id":   "call-1",
+		"gen_ai.tool.type":      "function",
 		"tool.name":             "search",
 		"tool.id":               "call-1",
 		"server.address":        "tools.example.com",
