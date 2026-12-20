@@ -141,9 +141,13 @@ func WithSyntheticPaths() Option {
 // WithBaseRevalidation makes the reconciler re-run the analyzer against the
 // base branch before iterating on a PR with CI findings, closing PRs whose
 // update has already landed and refreshing PRs superseded by a newer version
-// with the newest update (see needsRefresh). The analyzer can tell the
-// base-branch run apart with IsBaseRevalidation. Off by default to avoid the
-// extra analyzer runs for reconcilers that do not need it.
+// with the newest update (see needsRefresh). When the analyzer fixes every
+// diagnostic on the base branch, its edits change the same files to the same
+// content as the PR's oldest commit, and the PR's tip still has that content,
+// a refresh would push that commit again and drop the fix-up commits on top
+// of it, so the PR keeps iterating. The analyzer can tell the base-branch run
+// apart with IsBaseRevalidation. Off by default to avoid the extra analyzer
+// runs for reconcilers that do not need it.
 func WithBaseRevalidation() PROption {
 	return prOption(func(o *prOptions) {
 		o.baseRevalidation = true

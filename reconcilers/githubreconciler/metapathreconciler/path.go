@@ -9,7 +9,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
 
 	"chainguard.dev/driftlessaf/agents/toolcall/callbacks"
 	"chainguard.dev/driftlessaf/reconcilers/githubreconciler"
@@ -18,6 +22,9 @@ import (
 	"chainguard.dev/driftlessaf/workqueue"
 	"github.com/chainguard-dev/clog"
 	gogit "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/filemode"
+	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/google/go-github/v88/github"
 )
 
@@ -393,27 +400,263 @@ func (r *PRReconciler[Req, Resp, CB]) reconcilePath(ctx context.Context, res *gi
 
 // needsRefresh re-validates an iterating PR against the current state of the
 // repository before iterating:
-//   - base no longer wants the change → the update already landed; closePR.
-//   - base wants it but the PR branch does not → the PR is on-target; iterate.
-//   - both still want it → the PR is stale (a newer version exists); refresh
-//     the existing PR with the newest update from the default branch.
+//   - If the base no longer wants the change, the update already landed, so
+//     it reports closePR.
+//   - If the base wants it but the PR branch does not, the PR is on target
+//     and keeps iterating.
+//   - If both still want it, but the rebuild would commit exactly the changes
+//     of the PR's oldest commit, and the PR's tip still has those changes,
+//     the analyzer's output is not a fixed point. A refresh would push that
+//     commit again and drop any fix-up commits on top of it, so the PR keeps
+//     iterating.
+//   - Otherwise, if both still want it, it reports refresh, so the existing
+//     PR is rebuilt with the newest update from the default branch. Either a
+//     newer version exists, or a later commit on the PR reverted or changed
+//     the analyzer's update and the rebuild restores it.
 //
-// depth is the commit depth to lease each ref at. The base-branch run carries
+// depth is the commit depth to lease each ref at. The base-branch run has
 // the IsBaseRevalidation mark.
 func (r *PRReconciler[Req, Resp, CB]) needsRefresh(ctx context.Context, cloneMgr *clonemanager.Manager, depth int, res *githubreconciler.Resource, branchName string) (closePR bool, refresh bool, err error) {
-	wantsBase, err := r.revalidate(MarkBaseRevalidation(ctx), cloneMgr, res, res.Ref, depth)
+	base, err := r.revalidate(MarkBaseRevalidation(ctx), cloneMgr, res, res.Ref, depth, recordEdits)
 	if err != nil {
 		return false, false, fmt.Errorf("revalidate base branch: %w", err)
 	}
-	if !wantsBase {
+	if !base.wantsChange {
 		return true, false, nil
 	}
 
-	wantsPR, err := r.revalidate(ctx, cloneMgr, res, branchName, depth)
+	// Without the base run's edits, rebuildMatches is false whatever the PR's
+	// oldest commit contains, so the PR-branch run does not read it.
+	prRecording := recordNothing
+	if base.edits != nil {
+		prRecording = recordFirstCommit
+	}
+	pr, err := r.revalidate(ctx, cloneMgr, res, branchName, depth, prRecording)
 	if err != nil {
 		return false, false, fmt.Errorf("revalidate PR branch: %w", err)
 	}
-	return false, wantsPR, nil
+	if !pr.wantsChange {
+		return false, false, nil
+	}
+	if base.rebuildMatches(pr) {
+		clog.InfoContext(ctx, "Analyzer wants a change on both branches, but a rebuild from the base would commit the PR's oldest commit again, and the PR's tip still has its changes; not refreshing", "pr_branch", branchName)
+		return false, false, nil
+	}
+	return false, true, nil
+}
+
+// revalidation is the outcome of one analyzer run that base revalidation makes.
+type revalidation struct {
+	// wantsChange reports whether the analyzer still wants a change on the
+	// leased ref (see revalidate).
+	wantsChange bool
+
+	// edits lists the files that the analyzer's own edits change. It is set
+	// only by a recordEdits run, and only when the analyzer fixed every
+	// diagnostic: a rebuild from the base then commits exactly these edits.
+	// Otherwise the rebuild runs the agent, whose changes cannot be known in
+	// advance, and edits is nil.
+	edits changeset
+
+	// firstCommit lists the files that the PR's oldest commit changes
+	// relative to the lease's base commit. A rebuild replaces that commit, and
+	// later commits are the agent's fix-ups on top of it, so only this commit
+	// is compared with the rebuild. It is set only by a recordFirstCommit run,
+	// and is nil when those changes could not be read.
+	firstCommit changeset
+
+	// tip lists the content at the PR's tip of each path in firstCommit. A
+	// later commit can revert or change the oldest commit's changes, and then
+	// tip differs from firstCommit. It is set and nil together with
+	// firstCommit.
+	tip changeset
+}
+
+// recording selects what revalidate records about the leased ref, in
+// addition to whether the analyzer wants a change.
+type recording int
+
+const (
+	// recordNothing records only whether the analyzer wants a change.
+	recordNothing recording = iota
+	// recordEdits records the analyzer's edits in revalidation.edits.
+	recordEdits
+	// recordFirstCommit records the changes of the PR's oldest commit and the
+	// tip's content at the same paths, in revalidation.firstCommit and
+	// revalidation.tip.
+	recordFirstCommit
+)
+
+// rebuildMatches reports whether a rebuild from the base branch, which
+// commits the base run's edits, would reproduce the changes of the PR's
+// oldest commit, and whether the PR's tip still has those changes. If a later
+// commit reverted or changed them, the analyzer reapplies its update only
+// through a rebuild, so this reports false.
+func (base revalidation) rebuildMatches(pr revalidation) bool {
+	return base.edits != nil && pr.firstCommit != nil && pr.tip != nil &&
+		maps.Equal(base.edits, pr.firstCommit) && maps.Equal(base.edits, pr.tip)
+}
+
+// changeset maps the path of each file that a change touches to the file's
+// content after the change.
+type changeset map[string]fileContent
+
+// fileContent identifies a file's content as git records it in a tree. The
+// zero value represents a deleted file.
+type fileContent struct {
+	hash plumbing.Hash
+	mode filemode.FileMode
+}
+
+// worktreeEdits returns the changes that committing every modification in
+// status would make. It hashes each file in the same way as go-git's
+// worktree staging, so the result matches the commit that
+// MakeAndPushChanges creates from an analyzer-only run. Files are read
+// through root so a symlinked path component cannot redirect a read outside
+// the worktree.
+func worktreeEdits(root *os.Root, status gogit.Status) (changeset, error) {
+	edits := make(changeset, len(status))
+	for path, st := range status {
+		if st.Staging == gogit.Unmodified && st.Worktree == gogit.Unmodified {
+			continue
+		}
+		name := filepath.FromSlash(path)
+		fi, err := root.Lstat(name)
+		if errors.Is(err, fs.ErrNotExist) {
+			edits[path] = fileContent{}
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("stat %q: %w", path, err)
+		}
+
+		var hash plumbing.Hash
+		switch {
+		case fi.Mode()&fs.ModeSymlink != 0:
+			target, err := root.Readlink(name)
+			if err != nil {
+				return nil, fmt.Errorf("read link %q: %w", path, err)
+			}
+			hash = plumbing.ComputeHash(plumbing.BlobObject, []byte(target))
+		case fi.Mode().IsRegular():
+			hash, err = blobHash(root, name, fi.Size())
+			if err != nil {
+				return nil, err
+			}
+		default:
+			return nil, fmt.Errorf("%q is neither a regular file nor a symlink", path)
+		}
+
+		mode, err := filemode.NewFromOSFileMode(fi.Mode())
+		if err != nil {
+			return nil, fmt.Errorf("file mode of %q: %w", path, err)
+		}
+		edits[path] = fileContent{hash: hash, mode: mode}
+	}
+	return edits, nil
+}
+
+// blobHash returns the git blob hash of the regular file at name, streaming
+// its content through the hasher. The blob header records size, so a file
+// whose length differs from size while it is read returns an error.
+func blobHash(root *os.Root, name string, size int64) (plumbing.Hash, error) {
+	f, err := root.Open(name)
+	if err != nil {
+		return plumbing.ZeroHash, fmt.Errorf("open %q: %w", name, err)
+	}
+	defer f.Close()
+
+	h := plumbing.NewHasher(plumbing.BlobObject, size)
+	n, err := io.Copy(h, f)
+	if err != nil {
+		return plumbing.ZeroHash, fmt.Errorf("read %q: %w", name, err)
+	}
+	if n != size {
+		return plumbing.ZeroHash, fmt.Errorf("%q changed while it was read: read %d bytes, expected %d", name, n, size)
+	}
+	return h.Sum(), nil
+}
+
+// prChanges returns the changes that the oldest commit above base on head's
+// first-parent chain makes relative to base, and head's content at each path
+// that those changes touch.
+func prChanges(repo *gogit.Repository, base, head plumbing.Hash) (first, tip changeset, err error) {
+	if base.IsZero() {
+		return nil, nil, errors.New("lease has no base commit")
+	}
+	if head == base {
+		return nil, nil, errors.New("lease has no commits above its base commit")
+	}
+	headCommit, err := repo.CommitObject(head)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read commit %s: %w", head, err)
+	}
+	firstCommit := headCommit
+	for firstCommit.NumParents() > 0 && firstCommit.ParentHashes[0] != base {
+		firstCommit, err = firstCommit.Parent(0)
+		if err != nil {
+			return nil, nil, fmt.Errorf("walk first parents of %s: %w", head, err)
+		}
+	}
+	if firstCommit.NumParents() == 0 {
+		return nil, nil, fmt.Errorf("base commit %s is not on the first-parent chain of %s", base, head)
+	}
+
+	baseTree, err := commitTree(repo, base)
+	if err != nil {
+		return nil, nil, err
+	}
+	firstTree, err := firstCommit.Tree()
+	if err != nil {
+		return nil, nil, fmt.Errorf("read tree of %s: %w", firstCommit.Hash, err)
+	}
+	changes, err := object.DiffTree(baseTree, firstTree)
+	if err != nil {
+		return nil, nil, fmt.Errorf("diff %s..%s: %w", base, firstCommit.Hash, err)
+	}
+
+	first = make(changeset, len(changes))
+	for _, ch := range changes {
+		if ch.To.Name == "" {
+			first[ch.From.Name] = fileContent{}
+			continue
+		}
+		first[ch.To.Name] = fileContent{hash: ch.To.TreeEntry.Hash, mode: ch.To.TreeEntry.Mode}
+	}
+
+	headTree := firstTree
+	if firstCommit.Hash != head {
+		headTree, err = headCommit.Tree()
+		if err != nil {
+			return nil, nil, fmt.Errorf("read tree of %s: %w", head, err)
+		}
+	}
+	tip = make(changeset, len(first))
+	for path := range first {
+		entry, err := headTree.FindEntry(path)
+		if errors.Is(err, object.ErrEntryNotFound) || errors.Is(err, object.ErrDirectoryNotFound) {
+			tip[path] = fileContent{}
+			continue
+		}
+		if err != nil {
+			return nil, nil, fmt.Errorf("find %q in %s: %w", path, head, err)
+		}
+		tip[path] = fileContent{hash: entry.Hash, mode: entry.Mode}
+	}
+	return first, tip, nil
+}
+
+// commitTree returns the tree of the commit at hash.
+func commitTree(repo *gogit.Repository, hash plumbing.Hash) (*object.Tree, error) {
+	commit, err := repo.CommitObject(hash)
+	if err != nil {
+		return nil, fmt.Errorf("read commit %s: %w", hash, err)
+	}
+	tree, err := commit.Tree()
+	if err != nil {
+		return nil, fmt.Errorf("read tree of %s: %w", hash, err)
+	}
+	return tree, nil
 }
 
 // baseRevalidationKey marks the context of base revalidation's analyzer run.
@@ -445,10 +688,15 @@ func IsBaseRevalidation(ctx context.Context) bool {
 // informational Fixed diagnostic that changes nothing (e.g. image-main-package)
 // correctly counts as no change wanted. An error wrapping ErrChangeWanted also
 // counts as a wanted change: the analyzer found the update before it failed.
-func (r *PRReconciler[Req, Resp, CB]) revalidate(ctx context.Context, cloneMgr *clonemanager.Manager, res *githubreconciler.Resource, ref string, depth int) (bool, error) {
+//
+// record selects what else the run records: the analyzer's edits, or the
+// changes of the PR's oldest commit together with the tip's content at the
+// same paths (see revalidation). A failure to read them leaves them nil,
+// which makes needsRefresh refresh.
+func (r *PRReconciler[Req, Resp, CB]) revalidate(ctx context.Context, cloneMgr *clonemanager.Manager, res *githubreconciler.Resource, ref string, depth int, record recording) (revalidation, error) {
 	lease, err := cloneMgr.LeaseRef(ctx, res, ref, clonemanager.WithCommitDepth(depth))
 	if err != nil {
-		return false, fmt.Errorf("acquire lease for %s: %w", ref, err)
+		return revalidation{}, fmt.Errorf("acquire lease for %s: %w", ref, err)
 	}
 	defer func() {
 		if err := lease.Return(ctx); err != nil {
@@ -456,28 +704,47 @@ func (r *PRReconciler[Req, Resp, CB]) revalidate(ctx context.Context, cloneMgr *
 		}
 	}()
 
+	var rv revalidation
+	if record == recordFirstCommit {
+		rv.firstCommit, rv.tip, err = prChanges(lease.Repo(), lease.BaseCommit(), plumbing.NewHash(lease.SHA()))
+		if err != nil {
+			clog.WarnContext(ctx, "Could not read the changes of the PR's oldest commit", "ref", ref, "error", err)
+		}
+	}
+
 	wt, err := lease.Repo().Worktree()
 	if err != nil {
-		return false, fmt.Errorf("get worktree: %w", err)
+		return revalidation{}, fmt.Errorf("get worktree: %w", err)
 	}
 	diags, err := r.analyzer.Analyze(ctx, wt, []string{res.Path})
 	if errors.Is(err, ErrChangeWanted) {
 		clog.InfoContext(ctx, "Analyzer wants a change it could not apply on this ref", "ref", ref, "error", err)
-		return true, nil
+		rv.wantsChange = true
+		return rv, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("run analyzer: %w", err)
+		return revalidation{}, fmt.Errorf("run analyzer: %w", err)
 	}
 	for _, d := range diags {
 		if !d.Fixed {
-			return true, nil
+			rv.wantsChange = true
+			return rv, nil
 		}
 	}
 	status, err := wt.Status()
 	if err != nil {
-		return false, fmt.Errorf("get worktree status: %w", err)
+		return revalidation{}, fmt.Errorf("get worktree status: %w", err)
 	}
-	return !status.IsClean(), nil
+	rv.wantsChange = !status.IsClean()
+	if !rv.wantsChange || record != recordEdits {
+		return rv, nil
+	}
+
+	rv.edits, err = worktreeEdits(lease.Root(), status)
+	if err != nil {
+		clog.WarnContext(ctx, "Could not read the analyzer's edits", "ref", ref, "error", err)
+	}
+	return rv, nil
 }
 
 // pathExists reports whether rel exists in the worktree. A missing path is a
