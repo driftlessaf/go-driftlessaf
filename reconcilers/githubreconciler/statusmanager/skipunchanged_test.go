@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"sync"
 	"testing"
 
 	"github.com/google/go-github/v88/github"
@@ -45,11 +47,95 @@ func (d AnnotatedDetails) Annotations() []*github.CheckRunAnnotation {
 // skipServer serves the two endpoints one SetActualState round touches and
 // records which write, if any, reached GitHub.
 type skipServer struct {
-	patches int
-	posts   int
 	// live is the check run the listing endpoint returns; nil means the
 	// commit carries none, which drives SetActualState down the create path.
 	live *github.CheckRun
+
+	// mu guards the fields below. The server's goroutines write them, and a
+	// test reads them through patchCount, postCount and sentOutputs.
+	mu      sync.Mutex
+	patches int
+	posts   int
+	// sent are the outputs of the writes that reached GitHub, in order.
+	sent []sentOutput
+}
+
+// patchCount returns the number of updates that reached GitHub.
+func (s *skipServer) patchCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.patches
+}
+
+// postCount returns the number of creates that reached GitHub.
+func (s *skipServer) postCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.posts
+}
+
+// sentOutputs returns a copy of sent.
+func (s *skipServer) sentOutputs() []sentOutput {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return slices.Clone(s.sent)
+}
+
+// sentOutput is the output of one check run write, as the request had it.
+type sentOutput struct {
+	Method  string
+	Title   string
+	Summary string
+
+	// HasText is true when the output had a text key, whatever its value.
+	// Text is that value when it is a string, and nil for a missing key and
+	// for a JSON null.
+	HasText bool
+	Text    *string
+
+	// Annotations is the value of the annotations key, and nil for a missing
+	// key and for a JSON null.
+	Annotations []*github.CheckRunAnnotation
+}
+
+// record adds the output of the write in r to sent.
+func (s *skipServer) record(t *testing.T, r *http.Request) {
+	t.Helper()
+
+	// The output is decoded key by key. A struct field cannot tell a key
+	// that is missing from one whose value is a JSON null.
+	var body struct {
+		Output map[string]json.RawMessage `json:"output"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		t.Errorf("decoding the %s request: %v", r.Method, err)
+		return
+	}
+
+	sent := sentOutput{Method: r.Method}
+	for key, into := range map[string]any{
+		"title":       &sent.Title,
+		"summary":     &sent.Summary,
+		"text":        &sent.Text,
+		"annotations": &sent.Annotations,
+	} {
+		raw, ok := body.Output[key]
+		if !ok {
+			continue
+		}
+		if err := json.Unmarshal(raw, into); err != nil {
+			t.Errorf("decoding %s of the %s request: %v", key, r.Method, err)
+		}
+	}
+	_, sent.HasText = body.Output["text"]
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.sent = append(s.sent, sent)
 }
 
 func (s *skipServer) start(t *testing.T) *github.Client {
@@ -65,13 +151,21 @@ func (s *skipServer) start(t *testing.T) *github.Client {
 			writeSkipJSON(t, w, map[string]any{"total_count": len(runs), "check_runs": runs})
 		})
 	mux.HandleFunc(fmt.Sprintf("PATCH /api/v3/repos/%s/%s/check-runs/{id}", skipOwner, skipRepo),
-		func(w http.ResponseWriter, _ *http.Request) {
+		func(w http.ResponseWriter, r *http.Request) {
+			s.mu.Lock()
 			s.patches++
+			s.mu.Unlock()
+
+			s.record(t, r)
 			writeSkipJSON(t, w, map[string]any{"id": skipRunID})
 		})
 	mux.HandleFunc(fmt.Sprintf("POST /api/v3/repos/%s/%s/check-runs", skipOwner, skipRepo),
-		func(w http.ResponseWriter, _ *http.Request) {
+		func(w http.ResponseWriter, r *http.Request) {
+			s.mu.Lock()
 			s.posts++
+			s.mu.Unlock()
+
+			s.record(t, r)
 			writeSkipJSON(t, w, map[string]any{"id": skipRunID})
 		})
 	mux.HandleFunc("/", func(_ http.ResponseWriter, r *http.Request) {
@@ -226,11 +320,11 @@ func TestSkipUnchangedUpdates(t *testing.T) {
 				t.Fatalf("SetActualState: %v", err)
 			}
 
-			if srv.patches != tc.wantPatches {
-				t.Errorf("check-run updates: got = %d, want = %d", srv.patches, tc.wantPatches)
+			if srv.patchCount() != tc.wantPatches {
+				t.Errorf("check-run updates: got = %d, want = %d", srv.patchCount(), tc.wantPatches)
 			}
-			if srv.posts != 0 {
-				t.Errorf("check-run creates: got = %d, want = 0 (a run was already observed)", srv.posts)
+			if srv.postCount() != 0 {
+				t.Errorf("check-run creates: got = %d, want = 0 (a run was already observed)", srv.postCount())
 			}
 		})
 	}
@@ -269,8 +363,8 @@ func TestSkipUnchangedNeverSkipsAnnotations(t *testing.T) {
 		t.Fatalf("SetActualState: %v", err)
 	}
 
-	if srv.patches != 1 {
-		t.Errorf("check-run updates: got = %d, want = 1 (an update carrying annotations is never skipped)", srv.patches)
+	if srv.patchCount() != 1 {
+		t.Errorf("check-run updates: got = %d, want = 1 (an update carrying annotations is never skipped)", srv.patchCount())
 	}
 }
 
@@ -298,11 +392,11 @@ func TestSkipUnchangedCreatesWithoutAnObservedRun(t *testing.T) {
 		t.Fatalf("SetActualState: %v", err)
 	}
 
-	if srv.posts != 1 {
-		t.Errorf("check-run creates: got = %d, want = 1", srv.posts)
+	if srv.postCount() != 1 {
+		t.Errorf("check-run creates: got = %d, want = 1", srv.postCount())
 	}
-	if srv.patches != 0 {
-		t.Errorf("check-run updates: got = %d, want = 0", srv.patches)
+	if srv.patchCount() != 0 {
+		t.Errorf("check-run updates: got = %d, want = 0", srv.patchCount())
 	}
 }
 
@@ -337,7 +431,7 @@ func TestSkipUnchangedAfterAWriteInTheSameSession(t *testing.T) {
 		}
 	}
 
-	if srv.patches != 1 {
-		t.Errorf("check-run updates: got = %d, want = 1 (the state moved once; the repeats change nothing)", srv.patches)
+	if srv.patchCount() != 1 {
+		t.Errorf("check-run updates: got = %d, want = 1 (the state moved once; the repeats change nothing)", srv.patchCount())
 	}
 }

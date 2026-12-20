@@ -79,6 +79,36 @@ SPDX-License-Identifier: Apache-2.0
 //	    return fmt.Sprintf("Processed %d files", d.FilesProcessed)
 //	}
 //
+// # Check Run Text
+//
+// A Check Run's output has a text besides its summary, which GitHub shows
+// below the summary. If your details type implements TextProvider, the
+// result of its Text() method is sent as that text. The text is not part of
+// the embedded status, so it suits a report that is too long for the
+// summary. Give the fields that the text is built from the JSON tag "-":
+//
+//	type MyDetails struct {
+//	    FilesProcessed int
+//	    Log string `json:"-"`
+//	}
+//
+//	func (d MyDetails) Text() string {
+//	    return d.Log
+//	}
+//
+// An empty text sends no text field. GitHub limits the text to 65535
+// characters, and the package does not shorten it.
+//
+// # Pointer Details Types
+//
+// The details type parameter can be a pointer type, and a status can then be
+// written before its details exist. For details that are a nil pointer, none
+// of Markdown(), Annotations() and Text() is called, whichever type declares
+// the method, and the Check Run is written with the default summary, no
+// annotations and no text. This also applies to a nil pointer in a details
+// type that is an interface. To give the first write its own output, pass
+// details that are not nil.
+//
 // # Status Embedding
 //
 // The structured status data is embedded in HTML comments within the Check Run

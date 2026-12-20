@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"reflect"
 	"sync"
 
 	"cloud.google.com/go/compute/metadata"
@@ -112,7 +113,8 @@ func WithPublisherAppID(appID int64) Option {
 // would be left exactly as it already is. The session compares the update it
 // is about to send against what ObservedState read back in the same session —
 // name, status, conclusion, details URL, output title and summary — and when
-// every one of them matches, it returns without calling GitHub.
+// every one of them matches, it returns without calling GitHub. The output
+// text is compared too when the update sends one (see TextProvider).
 //
 // This exists because a reconciler that polls a long-running job re-derives
 // the same state on every wake-up: the run has not changed phase, so the title
@@ -215,6 +217,7 @@ type checkRunFace struct {
 	detailsURL string
 	title      string
 	summary    string
+	text       string
 }
 
 // getLive returns what the check run is known to show, or nil when this
@@ -354,6 +357,7 @@ func (s *Session[T]) ObservedState(ctx context.Context) (*Status[T], error) {
 		detailsURL: run.GetDetailsURL(),
 		title:      run.GetOutput().GetTitle(),
 		summary:    run.GetOutput().GetSummary(),
+		text:       run.GetOutput().GetText(),
 	})
 
 	// Extract status from output
@@ -440,12 +444,21 @@ func (s *Session[T]) SetActualState(ctx context.Context, title string, status *S
 	}
 
 	// Check if Details implements Annotated interface
-	if annotated, ok := any(status.Details).(Annotated); ok {
+	if annotated, ok := detailsAs[Annotated](status.Details); ok {
 		annotations := annotated.Annotations()
 		if len(annotations) > 0 {
 			checkOutput.Annotations = annotations
 			checkOutput.AnnotationsCount = new(len(annotations))
 		}
+	}
+
+	// Check if Details implements TextProvider interface
+	var text string
+	if provider, ok := detailsAs[TextProvider](status.Details); ok {
+		text = provider.Text()
+	}
+	if text != "" {
+		checkOutput.Text = &text
 	}
 
 	// Everything this request would set. Compared against what the check run
@@ -458,6 +471,7 @@ func (s *Session[T]) SetActualState(ctx context.Context, title string, status *S
 		detailsURL: detailsURL,
 		title:      title,
 		summary:    output,
+		text:       text,
 	}
 
 	if externalID == nil {
@@ -474,11 +488,23 @@ func (s *Session[T]) SetActualState(ctx context.Context, title string, status *S
 		// only their count, so equal counts would not mean equal annotations.
 		// See WithSkipUnchangedUpdates.
 		if s.manager.skipUnchanged && len(checkOutput.Annotations) == 0 {
-			if live := s.getLive(); live != nil && *live == desired {
-				mCheckRunWrites.WithLabelValues("unchanged").Inc()
-				clog.DebugContext(ctx, "check run already shows this state; skipping the update",
-					"check_run_id", *checkRunID, "sha", s.sha)
-				return nil
+			if live := s.getLive(); live != nil {
+				// An update that sends no text is compared without the text.
+				// The text that the session records after such an update
+				// stays empty: GitHub does not document what the update does
+				// to a check run's text, so a later update that sends a text
+				// is never skipped because of a text that was read before.
+				unchanged := desired
+				if text == "" {
+					unchanged.text = live.text
+				}
+
+				if *live == unchanged {
+					mCheckRunWrites.WithLabelValues("unchanged").Inc()
+					clog.DebugContext(ctx, "check run already shows this state; skipping the update",
+						"check_run_id", *checkRunID, "sha", s.sha)
+					return nil
+				}
 			}
 		}
 
@@ -570,6 +596,48 @@ type Annotated interface {
 	Annotations() []*github.CheckRunAnnotation
 }
 
+// TextProvider is an interface for details types that provide the text of the
+// check run's output, which GitHub shows below the summary. SetActualState
+// sends a text that is not empty, and sends no text field otherwise. GitHub's
+// documentation does not say what an update without a text does to the text
+// that a check run already has.
+//
+// GitHub rejects a text of more than 65535 characters, and SetActualState
+// does not shorten it. The text is not part of the embedded state, so a
+// field that it is built from needs the JSON tag "-" to stay out of the
+// summary.
+//
+// SetActualState asserts the interface on the details value. A Text method
+// with a pointer receiver is therefore not found when the details type
+// parameter is the struct type. Text is not called on details that are a nil
+// pointer.
+type TextProvider interface {
+	Text() string
+}
+
+// detailsAs returns details as the optional interface H, which is one of
+// markdownProvider, Annotated and TextProvider.
+//
+// It returns nothing for details that are a nil pointer, whichever type
+// declares the methods of H, so a Status whose pointer details are not set
+// yet is written without that output. A method of the struct type, and a
+// method that is promoted from an embedded field, cannot be called on a nil
+// pointer. A method of the pointer type could accept one, and the type's
+// method set does not show whether it does.
+func detailsAs[H any](details any) (H, bool) {
+	hook, ok := details.(H)
+	if !ok {
+		return hook, false
+	}
+
+	if v := reflect.ValueOf(details); v.Kind() == reflect.Pointer && v.IsNil() {
+		var none H
+		return none, false
+	}
+
+	return hook, true
+}
+
 // checkRunName returns the check run name for the given identity and resource.
 // For pull requests, returns the identity as-is.
 // For paths, returns "{identity} ({path})" to distinguish different paths.
@@ -592,7 +660,7 @@ func (sm *StatusManager[T]) buildCheckRunOutput(status *Status[T]) (string, erro
 	var markdown string
 
 	// Check if Details implements Markdown() method
-	if provider, ok := any(status.Details).(markdownProvider); ok {
+	if provider, ok := detailsAs[markdownProvider](status.Details); ok {
 		// Use the custom markdown representation
 		markdown = provider.Markdown()
 	}
