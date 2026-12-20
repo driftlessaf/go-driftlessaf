@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 400" width="960" height="400" role="img" aria-label="The path from config to result in mcpclient, with the check each stage applies to a remote MCP server.">
+<title>The path from config to result in mcpclient, with the check each stage applies to a remote MCP server.</title>
+<style>
+.bg{fill:#ffffff}
+.bx{fill:#eef2fb;stroke:#c9d3ea;stroke-width:1.5}
+.bxa{fill:#fde7ef;stroke:#d10f58;stroke-width:2}
+.zone{fill:none;stroke:#c9d3ea;stroke-width:1.5;stroke-dasharray:6 5}
+.zonef{fill:#eef2fb;stroke:none;opacity:.55}
+.ln{stroke:#0b1f4b;stroke-width:1.6;fill:none}
+.lna{stroke:#d10f58;stroke-width:2;fill:none}
+.lnd{stroke:#4a5a80;stroke-width:1.4;fill:none;stroke-dasharray:5 4}
+.life{stroke:#c9d3ea;stroke-width:1.5;stroke-dasharray:4 5}
+.bar{fill:#d10f58}
+.t{fill:#0b1f4b;font:600 15px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif}
+.ts{fill:#4a5a80;font:13px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif}
+.tm{fill:#4a5a80;font:12px ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace}
+.tl{fill:#0b1f4b;font:12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif}
+.ta{fill:#d10f58;font:500 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif}
+.tz{fill:#4a5a80;font:500 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif}
+.ah{fill:#0b1f4b}.aha{fill:#d10f58}.ahd{fill:#4a5a80}
+</style>
+<rect x="0" y="0" width="960" height="400" rx="12" class="bg"/>
+<defs>
+<marker id="a2h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="ah"/></marker>
+<marker id="a2a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="aha"/></marker>
+</defs>
+<text x="20" y="30" class="tz">mcpclient, in your agent</text>
+<g>
+<rect x="20" y="46" width="166" height="186" rx="10" class="bx"/>
+<text x="36" y="76" class="t">1 Config</text>
+<text x="36" y="98" class="tm">.mcp.json or env</text>
+<text x="36" y="132" class="ta">✓ https only</text>
+<text x="36" y="154" class="ta">✓ plain HTTP needs</text>
+<text x="52" y="172" class="ta">an explicit opt-in</text>
+</g>
+<g>
+<rect x="206" y="46" width="166" height="186" rx="10" class="bx"/>
+<text x="222" y="76" class="t">2 Connect</text>
+<text x="222" y="98" class="tm">Authenticator</text>
+<text x="222" y="132" class="ta">✓ redirects stay on</text>
+<text x="238" y="150" class="ta">the server's origin</text>
+<text x="222" y="172" class="ta">✓ credentials go to</text>
+<text x="238" y="190" class="ta">that origin only</text>
+</g>
+<g>
+<rect x="392" y="46" width="166" height="186" rx="10" class="bx"/>
+<text x="408" y="76" class="t">3 List tools</text>
+<text x="408" y="98" class="tm">server__tool</text>
+<text x="408" y="132" class="ta">✓ every page, capped</text>
+<text x="408" y="154" class="ta">✓ allowlist (Tools)</text>
+<text x="408" y="176" class="ta">✓ name clashes are</text>
+<text x="424" y="194" class="ta">skipped</text>
+</g>
+<g>
+<rect x="578" y="46" width="166" height="186" rx="10" class="bx"/>
+<text x="594" y="76" class="t">4 Call a tool</text>
+<text x="594" y="98" class="tm">execute_tool span</text>
+<text x="594" y="132" class="ta">✓ schema arguments</text>
+<text x="610" y="150" class="ta">only</text>
+<text x="594" y="172" class="ta">✓ per-call timeout</text>
+<text x="594" y="194" class="ta">✓ trace context sent</text>
+</g>
+<g>
+<rect x="764" y="46" width="176" height="186" rx="10" class="bxa"/>
+<text x="780" y="76" class="t">5 Result</text>
+<text x="780" y="98" class="tm">to the model</text>
+<text x="780" y="132" class="ta">✓ size cap</text>
+<text x="796" y="150" class="ta">(MaxResultBytes)</text>
+<text x="780" y="172" class="ta">✓ error text cut</text>
+<text x="796" y="190" class="ta">to 1 KiB</text>
+</g>
+<line x1="186" y1="139" x2="202" y2="139" class="ln" marker-end="url(#a2h)"/>
+<line x1="372" y1="139" x2="388" y2="139" class="ln" marker-end="url(#a2h)"/>
+<line x1="558" y1="139" x2="574" y2="139" class="ln" marker-end="url(#a2h)"/>
+<line x1="744" y1="139" x2="760" y2="139" class="ln" marker-end="url(#a2h)"/>
+<!-- boundary -->
+<line x1="20" y1="276" x2="940" y2="276" class="zone"/>
+<text x="940" y="268" text-anchor="end" class="tz">network: the server is outside your control</text>
+<rect x="206" y="310" width="538" height="66" rx="10" class="bx"/>
+<text x="475" y="340" text-anchor="middle" class="t">Remote MCP server</text>
+<text x="475" y="361" text-anchor="middle" class="ts">chooses its tool names, listings and results</text>
+<line x1="289" y1="232" x2="289" y2="306" class="lna" marker-end="url(#a2a)"/>
+<text x="303" y="298" class="ta">initialize</text>
+<line x1="475" y1="232" x2="475" y2="306" class="lna" marker-end="url(#a2a)"/>
+<text x="489" y="298" class="ta">tools/list</text>
+<line x1="640" y1="232" x2="640" y2="306" class="lna" marker-end="url(#a2a)"/>
+<text x="654" y="298" class="ta">tools/call</text>
+<path d="M744 343 H852 V236" class="ln" marker-end="url(#a2h)"/>
+<text x="860" y="320" class="tl">result</text>
+</svg>

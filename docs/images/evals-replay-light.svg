@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 360" width="960" height="360" role="img" aria-label="Replay records an agent's tool calls against live systems into a snapshot file, then serves the snapshot in the eval so cases run offline; calls the snapshot cannot answer become a coverage score.">
+<title>Replay records an agent's tool calls against live systems into a snapshot file, then serves the snapshot in the eval so cases run offline; calls the snapshot cannot answer become a coverage score.</title>
+<style>
+.bg{fill:#ffffff}
+.bx{fill:#eef2fb;stroke:#c9d3ea;stroke-width:1.5}
+.bxa{fill:#fde7ef;stroke:#d10f58;stroke-width:2}
+.zone{fill:none;stroke:#c9d3ea;stroke-width:1.5;stroke-dasharray:6 5}
+.zonef{fill:#eef2fb;stroke:none;opacity:.55}
+.ln{stroke:#0b1f4b;stroke-width:1.6;fill:none}
+.lna{stroke:#d10f58;stroke-width:2;fill:none}
+.lnd{stroke:#4a5a80;stroke-width:1.4;fill:none;stroke-dasharray:5 4}
+.life{stroke:#c9d3ea;stroke-width:1.5;stroke-dasharray:4 5}
+.bar{fill:#d10f58}
+.t{fill:#0b1f4b;font:600 15px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif}
+.ts{fill:#4a5a80;font:13px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif}
+.tm{fill:#4a5a80;font:12px ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace}
+.tl{fill:#0b1f4b;font:12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif}
+.ta{fill:#d10f58;font:500 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif}
+.tz{fill:#4a5a80;font:500 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif}
+.ah{fill:#0b1f4b}.aha{fill:#d10f58}.ahd{fill:#4a5a80}
+</style>
+<rect x="0" y="0" width="960" height="360" rx="12" class="bg"/>
+<defs>
+<marker id="b3h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="ah"/></marker>
+<marker id="b3a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="aha"/></marker>
+</defs>
+<rect x="16" y="16" width="928" height="124" rx="12" class="zone"/>
+<text x="34" y="40" class="tz">Capture, against live systems</text>
+<rect x="34" y="60" width="160" height="64" rx="10" class="bx"/><text x="114" y="98" text-anchor="middle" class="t">Agent</text>
+<rect x="300" y="60" width="200" height="64" rx="10" class="bxa"/><text x="400" y="88" text-anchor="middle" class="t">Recorder</text><text x="400" y="108" text-anchor="middle" class="tm">rec.Wrap</text>
+<rect x="640" y="60" width="200" height="64" rx="10" class="bx"/><text x="740" y="88" text-anchor="middle" class="t">Live tools</text><text x="740" y="108" text-anchor="middle" class="ts">APIs, MCP servers</text>
+<line x1="194" y1="92" x2="296" y2="92" class="ln" marker-end="url(#b3h)"/><text x="245" y="84" text-anchor="middle" class="tl">tool calls</text>
+<line x1="500" y1="92" x2="636" y2="92" class="ln" marker-end="url(#b3h)"/><text x="568" y="84" text-anchor="middle" class="tl">passes through</text>
+<!-- snapshot doc -->
+<path d="M330 162 H452 L470 180 V222 H330 Z" class="bxa"/>
+<path d="M452 162 V180 H470" class="lna"/>
+<text x="400" y="196" text-anchor="middle" class="tl">case.snapshot</text>
+<text x="400" y="212" text-anchor="middle" class="tl">.yaml</text>
+<line x1="400" y1="124" x2="400" y2="158" class="lna" marker-end="url(#b3a)"/>
+<text x="410" y="153" class="ta">Save</text>
+<line x1="400" y1="222" x2="400" y2="256" class="lna" marker-end="url(#b3a)"/>
+<text x="410" y="240" class="ta">Load</text>
+<rect x="16" y="248" width="928" height="98" rx="12" class="zone"/>
+<text x="34" y="336" class="tz">Eval, offline</text>
+<rect x="34" y="260" width="160" height="64" rx="10" class="bx"/><text x="114" y="298" text-anchor="middle" class="t">Agent</text>
+<rect x="300" y="260" width="200" height="64" rx="10" class="bxa"/><text x="400" y="288" text-anchor="middle" class="t">Player</text><text x="400" y="308" text-anchor="middle" class="tm">player.Tools</text>
+<rect x="640" y="260" width="200" height="64" rx="10" class="bx"/><text x="740" y="288" text-anchor="middle" class="t">CoverageEval</text><text x="740" y="308" text-anchor="middle" class="ts">score for misses</text>
+<line x1="194" y1="284" x2="296" y2="284" class="ln" marker-end="url(#b3h)"/><text x="245" y="276" text-anchor="middle" class="tl">same calls</text>
+<line x1="296" y1="304" x2="198" y2="304" class="lnd" marker-end="url(#b3h)"/><text x="245" y="320" text-anchor="middle" class="tl">recorded answers</text>
+<line x1="500" y1="292" x2="636" y2="292" class="ln" marker-end="url(#b3h)"/><text x="568" y="284" text-anchor="middle" class="tl">misses</text>
+</svg>

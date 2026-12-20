@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 430" width="960" height="430" role="img" aria-label="Sequence of a tool call through mcpclient, with the spans it records and the trace context it forwards.">
+<title>Sequence of a tool call through mcpclient, with the spans it records and the trace context it forwards.</title>
+<style>
+.bg{fill:#ffffff}
+.bx{fill:#eef2fb;stroke:#c9d3ea;stroke-width:1.5}
+.bxa{fill:#fde7ef;stroke:#d10f58;stroke-width:2}
+.zone{fill:none;stroke:#c9d3ea;stroke-width:1.5;stroke-dasharray:6 5}
+.zonef{fill:#eef2fb;stroke:none;opacity:.55}
+.ln{stroke:#0b1f4b;stroke-width:1.6;fill:none}
+.lna{stroke:#d10f58;stroke-width:2;fill:none}
+.lnd{stroke:#4a5a80;stroke-width:1.4;fill:none;stroke-dasharray:5 4}
+.life{stroke:#c9d3ea;stroke-width:1.5;stroke-dasharray:4 5}
+.bar{fill:#d10f58}
+.t{fill:#0b1f4b;font:600 15px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif}
+.ts{fill:#4a5a80;font:13px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif}
+.tm{fill:#4a5a80;font:12px ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace}
+.tl{fill:#0b1f4b;font:12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif}
+.ta{fill:#d10f58;font:500 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif}
+.tz{fill:#4a5a80;font:500 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif}
+.ah{fill:#0b1f4b}.aha{fill:#d10f58}.ahd{fill:#4a5a80}
+</style>
+<rect x="0" y="0" width="960" height="430" rx="12" class="bg"/>
+<defs>
+<marker id="a3h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="ah"/></marker>
+<marker id="a3d" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="ahd"/></marker>
+</defs>
+<rect x="60" y="20" width="160" height="44" rx="10" class="bx"/><text x="140" y="48" text-anchor="middle" class="t">Agent</text>
+<rect x="400" y="20" width="160" height="44" rx="10" class="bxa"/><text x="480" y="48" text-anchor="middle" class="t">mcpclient</text>
+<rect x="740" y="20" width="160" height="44" rx="10" class="bx"/><text x="820" y="48" text-anchor="middle" class="t">MCP server</text>
+<line x1="140" y1="64" x2="140" y2="414" class="life"/>
+<line x1="480" y1="64" x2="480" y2="414" class="life"/>
+<line x1="820" y1="64" x2="820" y2="414" class="life"/>
+<!-- spans -->
+<rect x="474" y="118" width="12" height="46" rx="3" class="bar"/>
+<rect x="474" y="184" width="12" height="46" rx="3" class="bar"/>
+<rect x="474" y="296" width="12" height="78" rx="3" class="bar"/>
+<text x="470" y="146" text-anchor="end" class="ta">connect span</text>
+<text x="470" y="212" text-anchor="end" class="ta">tools/list span</text>
+<text x="470" y="340" text-anchor="end" class="ta">execute_tool span</text>
+<!-- messages -->
+<line x1="140" y1="96" x2="476" y2="96" class="ln" marker-end="url(#a3h)"/><text x="308" y="88" text-anchor="middle" class="tl">Tools(ctx)</text>
+<line x1="486" y1="140" x2="816" y2="140" class="ln" marker-end="url(#a3h)"/><text x="651" y="132" text-anchor="middle" class="tl">server/discover or initialize</text>
+<line x1="486" y1="206" x2="816" y2="206" class="ln" marker-end="url(#a3h)"/><text x="651" y="198" text-anchor="middle" class="tl">tools/list, each page</text>
+<line x1="474" y1="256" x2="144" y2="256" class="lnd" marker-end="url(#a3d)"/><text x="308" y="248" text-anchor="middle" class="tl">server__tool definitions</text>
+<line x1="140" y1="296" x2="472" y2="296" class="ln" marker-end="url(#a3h)"/><text x="308" y="288" text-anchor="middle" class="tl">model calls server__tool</text>
+<line x1="486" y1="324" x2="816" y2="324" class="ln" marker-end="url(#a3h)"/><text x="651" y="316" text-anchor="middle" class="tl">tools/call + traceparent in _meta</text>
+<line x1="816" y1="360" x2="490" y2="360" class="lnd" marker-end="url(#a3d)"/><text x="651" y="352" text-anchor="middle" class="tl">result</text>
+<line x1="474" y1="396" x2="144" y2="396" class="lnd" marker-end="url(#a3d)"/><text x="308" y="388" text-anchor="middle" class="tl">result, size-capped</text>
+</svg>

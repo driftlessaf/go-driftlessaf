@@ -38,3 +38,14 @@ For providers that support the Responses API, prefer
 [`responsesexecutor`](executor/openai/responsesexecutor/README.md).
 Use `executor/openai/chatcompletionexecutor` for providers that require
 Chat Completions.
+
+## Evaluation packages
+
+An eval program hands its run to `evalcli`, and takes its cases and scorers
+from the packages below it. The [module README](../README.md#evaluations)
+describes each package.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../docs/images/evals-packages-dark.svg">
+  <img alt="The eval packages as layers: your eval program on evalcli, on experiment, gate and report, on evals, judge and replay, on agenttrace." src="../docs/images/evals-packages-light.svg">
+</picture>

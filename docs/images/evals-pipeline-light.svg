@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 360" width="960" height="360" role="img" aria-label="An eval run: cases go to the runner, which runs the agent, scores each trace and output, writes a summary, and the gate passes or blocks it.">
+<title>An eval run: cases go to the runner, which runs the agent, scores each trace and output, writes a summary, and the gate passes or blocks it.</title>
+<style>
+.bg{fill:#ffffff}
+.bx{fill:#eef2fb;stroke:#c9d3ea;stroke-width:1.5}
+.bxa{fill:#fde7ef;stroke:#d10f58;stroke-width:2}
+.zone{fill:none;stroke:#c9d3ea;stroke-width:1.5;stroke-dasharray:6 5}
+.zonef{fill:#eef2fb;stroke:none;opacity:.55}
+.ln{stroke:#0b1f4b;stroke-width:1.6;fill:none}
+.lna{stroke:#d10f58;stroke-width:2;fill:none}
+.lnd{stroke:#4a5a80;stroke-width:1.4;fill:none;stroke-dasharray:5 4}
+.life{stroke:#c9d3ea;stroke-width:1.5;stroke-dasharray:4 5}
+.bar{fill:#d10f58}
+.t{fill:#0b1f4b;font:600 15px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif}
+.ts{fill:#4a5a80;font:13px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif}
+.tm{fill:#4a5a80;font:12px ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace}
+.tl{fill:#0b1f4b;font:12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif}
+.ta{fill:#d10f58;font:500 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif}
+.tz{fill:#4a5a80;font:500 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif}
+.ah{fill:#0b1f4b}.aha{fill:#d10f58}.ahd{fill:#4a5a80}
+</style>
+<rect x="0" y="0" width="960" height="360" rx="12" class="bg"/>
+<defs>
+<marker id="b1h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="ah"/></marker>
+<marker id="b1a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="aha"/></marker>
+</defs>
+<!-- boxes -->
+<rect x="20" y="70" width="128" height="120" rx="10" class="bx"/>
+<text x="84" y="104" text-anchor="middle" class="t">Cases</text>
+<text x="84" y="128" text-anchor="middle" class="ts">YAML dataset,</text>
+<text x="84" y="146" text-anchor="middle" class="ts">golden answers,</text>
+<text x="84" y="164" text-anchor="middle" class="ts">replay snapshots</text>
+<rect x="178" y="70" width="128" height="120" rx="10" class="bx"/>
+<text x="242" y="104" text-anchor="middle" class="t">Runner</text>
+<text x="242" y="128" text-anchor="middle" class="ts">runs cases with</text>
+<text x="242" y="146" text-anchor="middle" class="ts">bounded</text>
+<text x="242" y="164" text-anchor="middle" class="ts">concurrency</text>
+<rect x="336" y="70" width="128" height="120" rx="10" class="bxa"/>
+<text x="400" y="104" text-anchor="middle" class="t">Your agent</text>
+<text x="400" y="128" text-anchor="middle" class="ts">one run per case,</text>
+<text x="400" y="146" text-anchor="middle" class="ts">trace captured</text>
+<text x="400" y="164" text-anchor="middle" class="ta">you write this</text>
+<rect x="494" y="50" width="128" height="160" rx="10" class="bx"/>
+<text x="558" y="78" text-anchor="middle" class="t">Scorers</text>
+<rect x="506" y="92" width="104" height="30" rx="6" class="bxa"/><text x="558" y="112" text-anchor="middle" class="tl">trace checks</text>
+<rect x="506" y="130" width="104" height="30" rx="6" class="bxa"/><text x="558" y="150" text-anchor="middle" class="tl">output checks</text>
+<rect x="506" y="168" width="104" height="30" rx="6" class="bxa"/><text x="558" y="188" text-anchor="middle" class="tl">model judge</text>
+<rect x="652" y="70" width="128" height="120" rx="10" class="bx"/>
+<text x="716" y="104" text-anchor="middle" class="t">Summary</text>
+<text x="716" y="128" text-anchor="middle" class="ts">mean per scorer,</text>
+<text x="716" y="146" text-anchor="middle" class="ts">file or results</text>
+<text x="716" y="164" text-anchor="middle" class="ts">store</text>
+<rect x="810" y="70" width="130" height="120" rx="10" class="bx"/>
+<text x="875" y="104" text-anchor="middle" class="t">Gate</text>
+<text x="875" y="128" text-anchor="middle" class="ts">min_pass floor</text>
+<text x="875" y="146" text-anchor="middle" class="ts">per scorer</text>
+<text x="875" y="174" text-anchor="middle" class="ta">pass or block</text>
+<!-- arrows -->
+<line x1="148" y1="130" x2="174" y2="130" class="ln" marker-end="url(#b1h)"/>
+<line x1="306" y1="130" x2="332" y2="130" class="ln" marker-end="url(#b1h)"/>
+<line x1="464" y1="130" x2="490" y2="130" class="ln" marker-end="url(#b1h)"/>
+<line x1="622" y1="130" x2="648" y2="130" class="ln" marker-end="url(#b1h)"/>
+<line x1="780" y1="130" x2="806" y2="130" class="ln" marker-end="url(#b1h)"/>
+<!-- package labels -->
+<text x="84" y="232" text-anchor="middle" class="tm">experiment</text>
+<text x="242" y="232" text-anchor="middle" class="tm">experiment</text>
+<text x="400" y="232" text-anchor="middle" class="tm">TaskFunc</text>
+<text x="558" y="232" text-anchor="middle" class="tm">evals · judge</text>
+<text x="716" y="232" text-anchor="middle" class="tm">sinks</text>
+<text x="875" y="232" text-anchor="middle" class="tm">gate · eval-gate</text>
+<!-- evalcli bracket -->
+<path d="M178 268 V280 H940 V268" class="lna"/>
+<text x="559" y="304" text-anchor="middle" class="t">evalcli</text>
+<text x="559" y="326" text-anchor="middle" class="ts">one main for all of it: flags, sinks, judge construction and the gate</text>
+</svg>
