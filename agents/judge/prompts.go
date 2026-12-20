@@ -85,15 +85,28 @@ Respond with only the JSON object, no additional text.`)
 // prompts and the reply arrives as that block instead of the JSON object.
 const outputReminder = "Respond with only the JSON object described in the system instructions, no additional text."
 
-// goldenPrompt contains the request-specific judgment inputs, then the
-// output reminder.
-var goldenPrompt = promptbuilder.MustNewPrompt(`{{golden_answer}}
+// submitReminder takes the place of outputReminder for a judge that returns
+// the judgement through the submit tool, so the last text the model reads
+// does not ask for the JSON object as text.
+const submitReminder = "Return the JSON object described in the system instructions as the arguments of one " +
+	submitToolName + " tool call, with no additional text."
+
+// goldenInputs holds the request-specific golden-mode judgment inputs.
+const goldenInputs = `{{golden_answer}}
 
 {{actual_response}}
 
 {{criterion}}
 
-` + outputReminder)
+`
+
+// goldenPrompt contains the request-specific judgment inputs, then the
+// output reminder.
+var goldenPrompt = promptbuilder.MustNewPrompt(goldenInputs + outputReminder)
+
+// goldenSubmitPrompt contains the request-specific judgment inputs, then the
+// submit reminder.
+var goldenSubmitPrompt = promptbuilder.MustNewPrompt(goldenInputs + submitReminder)
 
 // benchmarkSystemInstructions contains the reusable benchmark-mode rubric and
 // output contract. It stays independent of each request for prompt caching.
@@ -194,15 +207,22 @@ Focus suggestions on the weaker-performing response, or provide balanced suggest
 
 Respond with only the JSON object, no additional text.`)
 
-// benchmarkPrompt contains the request-specific judgment inputs, then the
-// output reminder.
-var benchmarkPrompt = promptbuilder.MustNewPrompt(`{{foo}}
+// benchmarkInputs holds the request-specific benchmark-mode judgment inputs.
+const benchmarkInputs = `{{foo}}
 
 {{bar}}
 
 {{criterion}}
 
-` + outputReminder)
+`
+
+// benchmarkPrompt contains the request-specific judgment inputs, then the
+// output reminder.
+var benchmarkPrompt = promptbuilder.MustNewPrompt(benchmarkInputs + outputReminder)
+
+// benchmarkSubmitPrompt contains the request-specific judgment inputs, then
+// the submit reminder.
+var benchmarkSubmitPrompt = promptbuilder.MustNewPrompt(benchmarkInputs + submitReminder)
 
 // standaloneSystemInstructions contains the reusable standalone-mode rubric
 // and output contract. It stays independent of each request for prompt caching.
@@ -274,27 +294,38 @@ Focus suggestions on how to better meet the criterion requirements.
 
 Respond with only the JSON object, no additional text.`)
 
-// standalonePrompt contains the request-specific judgment inputs, then the
-// output reminder.
-var standalonePrompt = promptbuilder.MustNewPrompt(`{{response}}
+// standaloneInputs holds the request-specific standalone-mode judgment inputs.
+const standaloneInputs = `{{response}}
 
 {{criterion}}
 
-` + outputReminder)
+`
+
+// standalonePrompt contains the request-specific judgment inputs, then the
+// output reminder.
+var standalonePrompt = promptbuilder.MustNewPrompt(standaloneInputs + outputReminder)
+
+// standaloneSubmitPrompt contains the request-specific judgment inputs, then
+// the submit reminder.
+var standaloneSubmitPrompt = promptbuilder.MustNewPrompt(standaloneInputs + submitReminder)
 
 // modePrompts orders the per-mode prompts for the provider constructors:
 // golden, benchmark, standalone. The provider constructors assign the
 // resulting executors positionally, so this order must match the
 // goldenExecutor/benchmarkExecutor/standaloneExecutor assignments in
-// claude.go and google.go.
+// claude.go and google.go. openai.go keys its agents by mode instead.
 var modePrompts = []struct {
 	name   string
+	mode   JudgmentMode
 	system *promptbuilder.Prompt
 	prompt *promptbuilder.Prompt
+	// submitPrompt is the user prompt of a judge that returns the
+	// judgement through the submit tool.
+	submitPrompt *promptbuilder.Prompt
 }{
-	{name: "golden", system: goldenSystemInstructions, prompt: goldenPrompt},
-	{name: "benchmark", system: benchmarkSystemInstructions, prompt: benchmarkPrompt},
-	{name: "standalone", system: standaloneSystemInstructions, prompt: standalonePrompt},
+	{name: "golden", mode: GoldenMode, system: goldenSystemInstructions, prompt: goldenPrompt, submitPrompt: goldenSubmitPrompt},
+	{name: "benchmark", mode: BenchmarkMode, system: benchmarkSystemInstructions, prompt: benchmarkPrompt, submitPrompt: benchmarkSubmitPrompt},
+	{name: "standalone", mode: StandaloneMode, system: standaloneSystemInstructions, prompt: standalonePrompt, submitPrompt: standaloneSubmitPrompt},
 }
 
 // Bind implements promptbuilder.Bindable for Request

@@ -18,6 +18,6 @@ func Evals(mode JudgmentMode) map[string]evals.ObservableTraceCallback[*Judgemen
 		"valid-score":   ValidScore(mode),
 		"check-mode":    CheckMode(mode),
 		"has-reasoning": HasReasoning(),
-		"no-tool-calls": evals.NoToolCalls[*Judgement](),
+		"no-tool-calls": noToolCalls(),
 	}
 }

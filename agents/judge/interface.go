@@ -82,19 +82,25 @@ func (r *Request) validate() error {
 	return nil
 }
 
-// Judgement contains the judgment result
+// Judgement contains the judgment result.
+//
+// Its submitresult and jsonschema tags define the OpenAI judge's submit tool:
+// one parameter per field. Keep them in step with the responseSchema the
+// Gemini judge sends.
 type Judgement struct {
+	_ struct{} `submitresult:"name=submit_result,flat"`
+
 	// Mode is the judgment mode used. Available in agenttrace.Trace for mode-specific processing.
-	Mode JudgmentMode `json:"mode"`
+	Mode JudgmentMode `json:"mode" jsonschema:"required,description=The judgment mode: golden\\, benchmark\\, or standalone"`
 
 	// Score is the primary judgment metric from 0.0 (awful) to 1.0 (ideal - matches golden answer).
-	Score float64 `json:"score"`
+	Score float64 `json:"score" jsonschema:"required,description=The evaluation score"`
 
 	// Reasoning explains the judgment and score.
-	Reasoning string `json:"reasoning"`
+	Reasoning string `json:"reasoning" jsonschema:"required,description=Explanation of the score"`
 
 	// Suggestions provides improvement recommendations. May be empty for perfect scores.
-	Suggestions []string `json:"suggestions"`
+	Suggestions []string `json:"suggestions" jsonschema:"required,description=Improvement suggestions"`
 }
 
 // String returns a formatted representation of the judgment similar to trace output

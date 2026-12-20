@@ -6,11 +6,14 @@ SPDX-License-Identifier: Apache-2.0
 package judge_test
 
 import (
+	"fmt"
 	"testing"
 
 	"chainguard.dev/driftlessaf/agents/agenttrace"
 	"chainguard.dev/driftlessaf/agents/evals"
 	"chainguard.dev/driftlessaf/agents/judge"
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 )
 
 // Mock observer is defined in testhelpers_test.go
@@ -366,6 +369,49 @@ func TestNoToolCalls(t *testing.T) {
 			} else {
 				if len(failures) > 0 {
 					t.Errorf("failure count: got = %d, wanted = 0", len(failures))
+				}
+			}
+		})
+	}
+}
+
+// TestEvalsNoToolCallsAllowsTheSubmitTool checks that the judge's
+// no-tool-calls eval passes submit_result calls and fails any other tool call.
+func TestEvalsNoToolCallsAllowsTheSubmitTool(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		calls []string
+		want  []string
+	}{{
+		name: "no tool calls",
+	}, {
+		name:  "one submission",
+		calls: []string{"submit_result"},
+	}, {
+		name:  "a rejected submission, then a committed one",
+		calls: []string{"submit_result", "submit_result"},
+	}, {
+		name:  "another tool",
+		calls: []string{"read_file"},
+		want:  []string{"tool call count: got = 1, wanted = 0"},
+	}, {
+		name:  "another tool beside a submission",
+		calls: []string{"read_file", "submit_result", "list_files"},
+		want:  []string{"tool call count: got = 2, wanted = 0"},
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			trace := &agenttrace.Trace[*judge.Judgement]{}
+			for i, name := range tc.calls {
+				trace.ToolCalls = append(trace.ToolCalls, &agenttrace.ToolCall[*judge.Judgement]{ID: fmt.Sprintf("call_%d", i), Name: name})
+			}
+			for _, mode := range []judge.JudgmentMode{judge.GoldenMode, judge.BenchmarkMode, judge.StandaloneMode} {
+				obs := &mockObserver{}
+				judge.Evals(mode)["no-tool-calls"](obs, trace)
+				if diff := cmp.Diff(tc.want, obs.getFailures(), cmpopts.EquateEmpty()); diff != "" {
+					t.Errorf("mode %q failures (-want, +got):\n%s", mode, diff)
 				}
 			}
 		})

@@ -16,24 +16,29 @@ import (
 // ValidScore returns an ObservableTraceCallback that validates the judgment score is in the correct range for the mode
 func ValidScore(mode JudgmentMode) evals.ObservableTraceCallback[*Judgement] {
 	return evals.ResultValidator(func(result *Judgement) error {
-		switch mode {
-		case GoldenMode:
-			if result.Score < 0 || result.Score > 1 {
-				return fmt.Errorf("score %.2f is out of range [0, 1] for golden mode", result.Score)
-			}
-		case BenchmarkMode:
-			if result.Score < -1 || result.Score > 1 {
-				return fmt.Errorf("score %.2f is out of range [-1, 1] for benchmark mode", result.Score)
-			}
-		case StandaloneMode:
-			if result.Score < 0 || result.Score > 1 {
-				return fmt.Errorf("score %.2f is out of range [0, 1] for standalone mode", result.Score)
-			}
-		default:
-			return fmt.Errorf("unknown judgment mode: %s", mode)
-		}
-		return nil
+		return checkScore(mode, result.Score)
 	})
+}
+
+// checkScore reports a score outside the range mode allows.
+func checkScore(mode JudgmentMode, score float64) error {
+	switch mode {
+	case GoldenMode:
+		if score < 0 || score > 1 {
+			return fmt.Errorf("score %.2f is out of range [0, 1] for golden mode", score)
+		}
+	case BenchmarkMode:
+		if score < -1 || score > 1 {
+			return fmt.Errorf("score %.2f is out of range [-1, 1] for benchmark mode", score)
+		}
+	case StandaloneMode:
+		if score < 0 || score > 1 {
+			return fmt.Errorf("score %.2f is out of range [0, 1] for standalone mode", score)
+		}
+	default:
+		return fmt.Errorf("unknown judgment mode: %s", mode)
+	}
+	return nil
 }
 
 // HasReasoning returns an ObservableTraceCallback that validates the judgment includes reasoning
@@ -49,11 +54,32 @@ func HasReasoning() evals.ObservableTraceCallback[*Judgement] {
 // CheckMode returns an ObservableTraceCallback that checks the judgment mode matches the expected value
 func CheckMode(expectedMode JudgmentMode) evals.ObservableTraceCallback[*Judgement] {
 	return evals.ResultValidator(func(result *Judgement) error {
-		if result.Mode != expectedMode {
-			return fmt.Errorf("mode %s does not match expected %s", result.Mode, expectedMode)
-		}
-		return nil
+		return checkMode(expectedMode, result.Mode)
 	})
+}
+
+// checkMode reports a judgement mode other than the expected one.
+func checkMode(expected, got JudgmentMode) error {
+	if got != expected {
+		return fmt.Errorf("mode %s does not match expected %s", got, expected)
+	}
+	return nil
+}
+
+// noToolCalls fails a trace that calls any tool other than submitToolName.
+// The OpenAI judge returns its judgement through that tool.
+func noToolCalls() evals.ObservableTraceCallback[*Judgement] {
+	return func(o evals.Observer, trace *agenttrace.Trace[*Judgement]) {
+		calls := 0
+		for _, tc := range trace.ToolCalls {
+			if tc.Name != submitToolName {
+				calls++
+			}
+		}
+		if calls > 0 {
+			o.Fail(fmt.Sprintf("tool call count: got = %d, wanted = 0", calls))
+		}
+	}
 }
 
 // ScoreRange returns an ObservableTraceCallback that grades the judgment score based on how well it fits the expected range

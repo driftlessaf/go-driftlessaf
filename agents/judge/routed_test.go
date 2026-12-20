@@ -31,26 +31,28 @@ import (
 func TestNewRoutedRejectsUnsupportedRouteBeforeAdapter(t *testing.T) {
 	t.Parallel()
 
-	selection := modelrouter.Selection{Provider: "openai-provider", LogicalModel: "openai/gpt"}
-	openAICalls := 0
-	router := mustJudgeRouter(t, []modelrouter.Route{
-		judgeTestRoute(selection, modelrouter.ProtocolOpenAIChatCompletions, "openai-deployment"),
-	}, metaagent.AdapterRegistries{
-		OpenAIChatCompletions: mustOpenAIJudgeAdapters(t, metaagent.OpenAIChatCompletionsRegistration{
-			Provider: selection.Provider,
-			Adapter: func(context.Context, modelrouter.Plan) (metaagent.OpenAIChatCompletionsBinding, error) {
-				openAICalls++
-				return metaagent.OpenAIChatCompletionsBinding{}, errors.New("must not be called")
-			},
-		}),
+	selection := modelrouter.Selection{Provider: "system-one-provider", LogicalModel: "hopper"}
+	systemOneCalls := 0
+	systemOneAdapters, err := metaagent.NewSystemOneAdapterRegistry(metaagent.SystemOneRegistration{
+		Provider: selection.Provider,
+		Adapter: func(context.Context, modelrouter.Plan) (metaagent.SystemOneBinding, error) {
+			systemOneCalls++
+			return metaagent.SystemOneBinding{}, errors.New("must not be called")
+		},
 	})
+	if err != nil {
+		t.Fatalf("metaagent.NewSystemOneAdapterRegistry: %v", err)
+	}
+	router := mustJudgeRouter(t, []modelrouter.Route{
+		judgeTestRoute(selection, modelrouter.ProtocolSystemOne, "system-one-deployment"),
+	}, metaagent.AdapterRegistries{SystemOne: systemOneAdapters})
 
-	_, err := NewRouted(t.Context(), router, selection)
-	if err == nil || !strings.Contains(err.Error(), `protocol "openai-chat-completions" is not supported`) {
+	_, err = NewRouted(t.Context(), router, selection)
+	if err == nil || !strings.Contains(err.Error(), `protocol "typesafe-system-one" is not supported`) {
 		t.Fatalf("NewRouted error = %v, want unsupported protocol", err)
 	}
-	if openAICalls != 0 {
-		t.Fatalf("OpenAI adapter calls = %d, want 0", openAICalls)
+	if systemOneCalls != 0 {
+		t.Fatalf("System One adapter calls = %d, want 0", systemOneCalls)
 	}
 }
 

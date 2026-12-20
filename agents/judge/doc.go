@@ -12,7 +12,8 @@ SPDX-License-Identifier: Apache-2.0
 //
 // The judge package provides:
 //   - A common Interface for different LLM judge implementations
-//   - Explicit route-aware construction for Google Gen AI and Anthropic Messages providers
+//   - Explicit route-aware construction for Google Gen AI, Anthropic Messages,
+//     OpenAI Chat Completions, and OpenAI Responses providers
 //   - Legacy Vertex AI construction for Claude and Google Gemini models
 //   - Single-criterion evaluation for clarity and simplicity
 //   - Integration with the evals package for test harness usage
@@ -55,9 +56,20 @@ SPDX-License-Identifier: Apache-2.0
 //  3. Grades the trace with the judgment score and reasoning via the Observer
 //  4. Logs any suggestions returned by the judge
 //
+// # OpenAI Routes
+//
+// A judge on an OpenAI Chat Completions or OpenAI Responses route runs each
+// judgment mode on a [metaagent.NewRouted] agent, so it sends the service
+// tier and other request settings the route's adapter sets. The agent
+// returns each judgement as the arguments of a submit_result tool call, so
+// the route must serve tool calling and terminal submission. The agent holds
+// each submission to the Judgement schema and to the ValidScore and CheckMode
+// rules, and asks the model to resubmit when one fails. A judgement that
+// still fails after three turns returns an error.
+//
 // # Thread Safety
 //
-// All judge implementations (Claude and Google) are stateless and safe for concurrent use.
+// All judge implementations (Claude, Google, and OpenAI) are stateless and safe for concurrent use.
 // The eval callback functions are also thread-safe and can be used concurrently.
 //
 // # Quality Evals

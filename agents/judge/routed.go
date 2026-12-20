@@ -31,10 +31,19 @@ func NewWithTarget(ctx context.Context, target metaagent.Target) (Interface, err
 }
 
 // NewRouted constructs a judge from an explicit route selection. It resolves
-// one immutable plan, invokes exactly one protocol-typed adapter, and never
-// falls back to another provider or the legacy environment-selected path.
-// The route must serve every capability the options require, such as the
-// level WithEffort sets, before the adapter is invoked.
+// one immutable plan, binds it only through the protocol-typed adapter the
+// plan selects, and never falls back to another provider or the legacy
+// environment-selected path. The route must serve every capability the
+// options require, such as the level WithEffort sets, before the adapter is
+// invoked.
+//
+// The route's protocol must be Google Gen AI, Anthropic Messages, OpenAI Chat
+// Completions, or OpenAI Responses. Construction fails on any other protocol.
+// On the two OpenAI protocols each judgment mode runs on its own
+// [metaagent.NewRouted] agent, so the adapter is invoked once per mode. The
+// agent sends the service tier the adapter's binding carries. It returns each
+// judgement through a submit tool call, so the route must also serve tool
+// calling and terminal submission.
 func NewRouted(ctx context.Context, router *metaagent.Router, selection modelrouter.Selection, opts ...Option) (Interface, error) {
 	return newRouted(ctx, router, selection, defaultMaxTokens, opts...)
 }
@@ -66,6 +75,10 @@ func newRouted(ctx context.Context, router *metaagent.Router, selection modelrou
 			return nil, fmt.Errorf("creating routed judge: %w", err)
 		}
 		return newRoutedClaude(binding, maxTokens, o.effort)
+	case modelrouter.ProtocolOpenAIChatCompletions, modelrouter.ProtocolOpenAIResponses:
+		// metaagent.NewRouted derives these agents' requirements from their
+		// Config, including the effort and the output cap.
+		return newRoutedOpenAI(ctx, router, selection, maxTokens, o.effort)
 	default:
 		return nil, fmt.Errorf("creating routed judge: protocol %q is not supported", resolution.Plan().Protocol())
 	}

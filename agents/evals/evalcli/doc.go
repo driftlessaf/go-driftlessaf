@@ -33,4 +33,8 @@ SPDX-License-Identifier: Apache-2.0
 // not construct a fresh router per judgement or introduce hidden global router
 // state. Errors from route resolution and adapter binding are propagated
 // as-is so callers can use [errors.Is] for routing errors.
+//
+// [NewRoutedJudge] and [NewJudge] accept a route on the Google Gen AI,
+// Anthropic Messages, OpenAI Chat Completions, or OpenAI Responses protocol,
+// as [judge.NewRouted] does, and fail construction on any other.
 package evalcli
