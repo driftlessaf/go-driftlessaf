@@ -18,6 +18,8 @@ import (
 
 	"chainguard.dev/driftlessaf/agents/toolcall/callbacks"
 	"chainguard.dev/driftlessaf/reconcilers/githubreconciler"
+	"chainguard.dev/driftlessaf/reconcilers/githubreconciler/clonemanager"
+	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/google/go-github/v88/github"
 )
@@ -168,6 +170,37 @@ func TestEvidenceCheckInitialPR(t *testing.T) {
 	}
 	if got := *c.runs[0].Conclusion; got != "neutral" {
 		t.Errorf("check conclusion: got = %q, want = neutral", got)
+	}
+}
+
+func TestCheckedPushEvidenceFollowsPinnedCommit(t *testing.T) {
+	body := steeringBody()
+	h, _, _, input := checkHarness(t, body, failingCheck)
+	body = steeringBody("b")
+	h.setIssueBody(body)
+	var local *git.Repository
+	ctx := clonemanager.WithPushCheck(t.Context(), func(base, _ string) error {
+		ref := plumbing.NewBranchReferenceName("test-bot/issue-123")
+		return local.Storer.SetReference(plumbing.NewHashReference(ref, plumbing.NewHash(base)))
+	})
+	agent := func(ctx context.Context) error {
+		if err := writes("two")(ctx); err != nil {
+			return err
+		}
+		wt, _ := clonemanager.WorktreeFromContext(ctx)
+		var err error
+		local, err = git.PlainOpen(wt.Filesystem.Root())
+		return err
+	}
+	if err := h.reconcileErr(t, ctx, agent, withSteering(), withEvidenceCheck()); err != nil {
+		t.Fatal(err)
+	}
+	pushed := h.branchHead(t)
+	if pushed == input {
+		t.Fatal("the run did not push")
+	}
+	if d := readCheck(t, h, pushed, body, "b"); d == nil || d.HeadSHA != pushed || d.Verdict != EvidenceVerdictChanged {
+		t.Errorf("evidence: got = %+v, want changed on pushed commit %s", d, pushed)
 	}
 }
 

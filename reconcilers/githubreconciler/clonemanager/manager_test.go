@@ -786,7 +786,7 @@ func testMakeAndPushChangesRefusesPushTimeLeaseRejection(t *testing.T, opts ...O
 	if _, err := worktree.Add(filepath.ToSlash(filepath.Join("packages", "bot.yaml"))); err != nil {
 		t.Fatalf("Add: %v", err)
 	}
-	if err := lease.manager.commitChanges(ctx, lease.clone.repo, nil, nil, "agent change"); err != nil {
+	if _, err := lease.manager.commitChanges(ctx, lease.clone.repo, nil, nil, "agent change"); err != nil {
 		t.Fatalf("commitChanges: %v", err)
 	}
 
@@ -805,7 +805,7 @@ func testMakeAndPushChangesRefusesPushTimeLeaseRejection(t *testing.T, opts ...O
 	humanCommit := commitToTestRepoAs(t, repoDir, "human.yaml", "A Human", "human@example.com")
 	checkoutBranch(t, repoDir, "master")
 
-	err = lease.manager.forcePushBranch(ctx, lease.clone.repo, ref, lease.remoteURL, requireRemote)
+	err = lease.manager.forcePushBranch(ctx, lease.clone.repo, ref.String(), ref, lease.remoteURL, requireRemote)
 	if !errors.Is(err, ErrBranchMoved) {
 		t.Fatalf("forcePushBranch over a lease rejected at push time: got = %v, wanted = ErrBranchMoved", err)
 	}
@@ -1017,7 +1017,7 @@ func testMakeAndPushChangesRecheckRefParentEscapeIsRefused(t *testing.T, opts ..
 	if _, err := worktree.Add(filepath.ToSlash(filepath.Join("packages", "bot.yaml"))); err != nil {
 		t.Fatalf("Add: %v", err)
 	}
-	if err := lease.manager.commitChanges(ctx, lease.clone.repo, nil, nil, "agent change"); err != nil {
+	if _, err := lease.manager.commitChanges(ctx, lease.clone.repo, nil, nil, "agent change"); err != nil {
 		t.Fatalf("commitChanges: %v", err)
 	}
 
@@ -1102,7 +1102,7 @@ func testMakeAndPushChangesRecheckFetchObjectEscapeIsRefused(t *testing.T, opts 
 	if _, err := worktree.Add(filepath.ToSlash(filepath.Join("packages", "bot.yaml"))); err != nil {
 		t.Fatalf("Add: %v", err)
 	}
-	if err := lease.manager.commitChanges(ctx, lease.clone.repo, nil, nil, "agent change"); err != nil {
+	if _, err := lease.manager.commitChanges(ctx, lease.clone.repo, nil, nil, "agent change"); err != nil {
 		t.Fatalf("commitChanges: %v", err)
 	}
 
@@ -1195,7 +1195,7 @@ func testMakeAndPushChangesRecheckFetchPackEscapeIsRefused(t *testing.T, opts ..
 	if _, err := worktree.Add(filepath.ToSlash(filepath.Join("packages", "bot.yaml"))); err != nil {
 		t.Fatalf("Add: %v", err)
 	}
-	if err := lease.manager.commitChanges(ctx, lease.clone.repo, nil, nil, "agent change"); err != nil {
+	if _, err := lease.manager.commitChanges(ctx, lease.clone.repo, nil, nil, "agent change"); err != nil {
 		t.Fatalf("commitChanges: %v", err)
 	}
 
@@ -1317,7 +1317,7 @@ func testMakeAndPushChangesRecheckFetchFanoutEscapeIsRefused(t *testing.T, opts 
 	if _, err := worktree.Add(filepath.ToSlash(filepath.Join("packages", "bot.yaml"))); err != nil {
 		t.Fatalf("Add: %v", err)
 	}
-	if err := lease.manager.commitChanges(ctx, lease.clone.repo, nil, nil, "agent change"); err != nil {
+	if _, err := lease.manager.commitChanges(ctx, lease.clone.repo, nil, nil, "agent change"); err != nil {
 		t.Fatalf("commitChanges: %v", err)
 	}
 
@@ -1419,7 +1419,7 @@ func testMakeAndPushChangesRecheckFetchHeadEscapeIsRefused(t *testing.T, opts ..
 	if _, err := worktree.Add(filepath.ToSlash(filepath.Join("packages", "bot.yaml"))); err != nil {
 		t.Fatalf("Add: %v", err)
 	}
-	if err := lease.manager.commitChanges(ctx, lease.clone.repo, nil, nil, "agent change"); err != nil {
+	if _, err := lease.manager.commitChanges(ctx, lease.clone.repo, nil, nil, "agent change"); err != nil {
 		t.Fatalf("commitChanges: %v", err)
 	}
 

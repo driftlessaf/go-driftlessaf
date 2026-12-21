@@ -440,7 +440,11 @@ func (r *Reconciler[Req, Resp, CB]) reconcileIssueOnce(ctx context.Context, res 
 				s.SetWorktreeRoot(wt.Filesystem.Root())
 			}
 
-			result, err = r.agent.Execute(ctx, request, cbs)
+			agentCtx := ctx
+			if r.workflowEditAllowed(issue) {
+				agentCtx = commitscope.WithWorkflowEditPreview(agentCtx)
+			}
+			result, err = r.agent.Execute(agentCtx, request, cbs)
 			if err != nil {
 				return "", fmt.Errorf("execute agent: %w", err)
 			}
@@ -500,7 +504,7 @@ func (r *Reconciler[Req, Resp, CB]) reconcileIssueOnce(ctx context.Context, res 
 		// this commit.
 		if err == nil && agentRan {
 			prData.Evidence = nil
-			if head, herr := lease.Repo().Head(); herr == nil {
+			if head := lease.PushedHead(); head != "" {
 				// The input head is the commit the lease actually checked
 				// out. The checks were read for the session's head, so they
 				// are kept only when the checkout is that same commit.
@@ -513,12 +517,12 @@ func (r *Reconciler[Req, Resp, CB]) reconcileIssueOnce(ctx context.Context, res 
 				if !usePRBranch {
 					inputHead = ""
 				}
-				prData.Evidence = newEvidence(prData, result, head.Hash().String(), inputHead, inputFindings)
+				prData.Evidence = newEvidence(prData, result, head, inputHead, inputFindings)
 				// A contradictory declaration cannot attest the pushed commit.
 				if prData.Evidence != nil && prData.Evidence.Verdict != EvidenceVerdictChanged {
 					prData.Evidence = nil
 				}
-				pushedHead, pushedEvidence = head.Hash().String(), prData.Evidence
+				pushedHead, pushedEvidence = head, prData.Evidence
 			}
 		}
 		// Whatever the commit's outcome, the guard's drops are known now: the
@@ -828,13 +832,17 @@ func (r *Reconciler[Req, Resp, CB]) prLabelsForIssue(issue *github.Issue) []stri
 	return labels
 }
 
+func (r *Reconciler[Req, Resp, CB]) workflowEditAllowed(issue *github.Issue) bool {
+	return r.workflowEditLabel != "" && hasLabel(issue, r.workflowEditLabel)
+}
+
 // declareWorkflowEdit lifts the commit guard's workflow rule for this run when
 // the reconciler has a workflow-edit label and the issue carries it. It is
 // called with the issue as refreshed just before the commit, the point where
 // the rule applies, so the label's state while the agent ran does not matter.
 // A nil scope (guard off) is a no-op.
 func (r *Reconciler[Req, Resp, CB]) declareWorkflowEdit(issue *github.Issue, scope *commitscope.Scope) {
-	if r.workflowEditLabel != "" && hasLabel(issue, r.workflowEditLabel) {
+	if r.workflowEditAllowed(issue) {
 		scope.DeclareWorkflowEdit()
 	}
 }

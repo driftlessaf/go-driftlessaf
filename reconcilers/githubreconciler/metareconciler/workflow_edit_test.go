@@ -8,6 +8,7 @@ package metareconciler
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -125,15 +126,23 @@ func TestReconcileIssueWorkflowEditLabel(t *testing.T) {
 			dl.DenyWorkflowEdits = true
 			h.cloneOpts = []clonemanager.Option{clonemanager.WithCommitScopeGuard(dl)}
 
-			agent := writesWorkflow
-			if tt.unlabel {
-				agent = func(ctx context.Context) error {
-					if err := writesWorkflow(ctx); err != nil {
-						return err
-					}
-					h.setLabels(requiredLabel)
-					return nil
+			agent := func(ctx context.Context) error {
+				if err := writesWorkflow(ctx); err != nil {
+					return err
 				}
+				wt, _ := clonemanager.WorktreeFromContext(ctx)
+				scope, _ := commitscope.ScopeFromContext(ctx)
+				preview, err := commitscope.Preview(ctx, wt, nil, scope, dl)
+				if err != nil {
+					return err
+				}
+				if got, want := len(preview.Staged) == 1, slices.Contains(tt.labels, workflowEditLabel); got != want {
+					t.Errorf("workflow edit included in preview: got = %v, want = %v", got, want)
+				}
+				if tt.unlabel {
+					h.setLabels(requiredLabel)
+				}
+				return nil
 			}
 			h.reconcile(t, agent,
 				withGiveUp(),

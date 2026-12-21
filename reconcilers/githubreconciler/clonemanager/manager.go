@@ -204,7 +204,8 @@ type Lease struct {
 	// ref: that's the only case where sha reflects that branch's own prior
 	// remote state rather than some other ref (e.g. the default branch) a
 	// fresh PR branch is about to be created from.
-	leasedRef string
+	leasedRef   string
+	checkedHead string
 }
 
 // UpdateFunc receives the prepared working tree for a lease and returns the
@@ -577,6 +578,15 @@ func resolveRefName(ref string) plumbing.ReferenceName {
 	return plumbing.NewBranchReferenceName(ref)
 }
 
+type pushCheckKey struct{}
+
+// WithPushCheck requires approval of the leased SHA and the exact committed
+// tree before pushing. Checked pushes remain bound to request cancellation
+// even when the publication budget would otherwise detach the request.
+func WithPushCheck(ctx context.Context, check func(base, tree string) error) context.Context {
+	return context.WithValue(ctx, pushCheckKey{}, check)
+}
+
 // MakeAndPushChanges creates a new branch at the leased SHA, delegates change
 // application to updateFn, commits the staged changes using the manager's
 // identity, and force pushes the branch to origin.
@@ -585,13 +595,11 @@ func resolveRefName(ref string) plumbing.ReferenceName {
 // code the closure cannot thread the worktree to — result validators, tool
 // handlers — can recover it via WorktreeFromContext.
 //
-// Once updateFn returns, the commit and push run under the publication context
-// derived from ctx (see runbudget.PublicationContext): when the reconcile
-// carries a run budget that context is detached from the request's
-// cancellation and bounded by the budget, so a request that ends after the
-// update function produced its result cannot discard the result. Without a
-// budget the commit and push run under ctx.
+// Once updateFn returns, the publication budget bounds commit and push.
+// With a budget, only [WithPushCheck] retains request cancellation.
+// Without a budget the commit and push run under ctx.
 func (l *Lease) MakeAndPushChanges(ctx context.Context, branchName string, updateFn UpdateFunc) error {
+	l.checkedHead = ""
 	if updateFn == nil {
 		return errors.New("update function cannot be nil")
 	}
@@ -634,13 +642,25 @@ func (l *Lease) MakeAndPushChanges(ctx context.Context, branchName string, updat
 		return errors.New("commit message cannot be empty")
 	}
 
-	// Publication phase: the result is in hand, so from here on the request's
-	// cancellation must not discard it. The derived context is a no-op without
-	// a run budget.
+	// Checked pushes retain request cancellation and the publication deadline.
+	// Other callers may publish completed work after the request ends.
+	requestCtx := ctx
 	ctx, cancelPublication := runbudget.PublicationContext(ctx)
 	defer cancelPublication()
+	check, checked := requestCtx.Value(pushCheckKey{}).(func(string, string) error)
+	if checked {
+		if err := context.Cause(requestCtx); err != nil {
+			return err
+		}
+		if deadline, ok := ctx.Deadline(); ok {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithDeadline(requestCtx, deadline)
+			defer cancel()
+		}
+	}
 
-	if err := l.manager.commitChanges(ctx, l.clone.repo, scope, baseTree, commitMessage); err != nil {
+	committed, err := l.manager.commitChanges(ctx, l.clone.repo, scope, baseTree, commitMessage)
+	if err != nil {
 		return fmt.Errorf("committing changes: %w", err)
 	}
 
@@ -667,11 +687,48 @@ func (l *Lease) MakeAndPushChanges(ctx context.Context, branchName string, updat
 		return err
 	}
 
-	if err := l.manager.forcePushBranch(ctx, l.clone.repo, ref, l.remoteURL, requireRemote); err != nil {
+	source := ref.String()
+	if checked {
+		if err := context.Cause(ctx); err != nil {
+			return err
+		}
+		commit, err := l.clone.repo.CommitObject(committed)
+		if err != nil {
+			return err
+		}
+		if check == nil || len(commit.ParentHashes) != 1 || commit.ParentHashes[0].String() != l.sha {
+			return errors.New("push check requires one parent at the leased SHA")
+		}
+		if err := check(l.sha, commit.TreeHash.String()); err != nil {
+			return fmt.Errorf("push check: %w", err)
+		}
+		if err := context.Cause(ctx); err != nil {
+			return err
+		}
+		// A local ref may move after approval. Push the exact commit object.
+		source = committed.String()
+	}
+	if err := l.manager.forcePushBranch(ctx, l.clone.repo, source, ref, l.remoteURL, requireRemote); err != nil {
 		return fmt.Errorf("force pushing branch: %w", err)
 	}
-
+	if checked {
+		l.checkedHead = source
+	}
 	return nil
+}
+
+// PushedHead reports the head after a successful [Lease.MakeAndPushChanges].
+// Checked pushes pin the commit even if the local branch moves. For ordinary
+// pushes it reads the local head and returns an empty string if unavailable.
+func (l *Lease) PushedHead() string {
+	if l.checkedHead != "" {
+		return l.checkedHead
+	}
+	head, err := l.clone.repo.Head()
+	if err != nil {
+		return ""
+	}
+	return head.Hash().String()
 }
 
 // refuseIfOverwritesOthers re-fetches ref and refuses to let MakeAndPushChanges
@@ -913,25 +970,25 @@ func headTree(repo *git.Repository) (*object.Tree, error) {
 	return commit.Tree()
 }
 
-func (m *Manager) commitChanges(ctx context.Context, repo *git.Repository, scope *commitscope.Scope, baseTree *object.Tree, commitMessage string) error {
+func (m *Manager) commitChanges(ctx context.Context, repo *git.Repository, scope *commitscope.Scope, baseTree *object.Tree, commitMessage string) (plumbing.Hash, error) {
 	worktree, err := repo.Worktree()
 	if err != nil {
-		return fmt.Errorf("getting worktree: %w", err)
+		return plumbing.ZeroHash, fmt.Errorf("getting worktree: %w", err)
 	}
 
 	status, err := worktree.Status()
 	if err != nil {
-		return fmt.Errorf("getting worktree status: %w", err)
+		return plumbing.ZeroHash, fmt.Errorf("getting worktree status: %w", err)
 	}
 	if status.IsClean() {
-		return ErrNothingToCommit
+		return plumbing.ZeroHash, ErrNothingToCommit
 	}
 
 	if err := m.stageForCommit(ctx, worktree, scope, baseTree); err != nil {
-		return err
+		return plumbing.ZeroHash, err
 	}
 
-	_, err = worktree.Commit(commitMessage, &git.CommitOptions{
+	hash, err := worktree.Commit(commitMessage, &git.CommitOptions{
 		Author: &object.Signature{
 			Name:  m.identity,
 			Email: m.authorEmail(),
@@ -940,10 +997,10 @@ func (m *Manager) commitChanges(ctx context.Context, repo *git.Repository, scope
 		Signer: m.signer,
 	})
 	if err != nil {
-		return fmt.Errorf("committing: %w", err)
+		return plumbing.ZeroHash, fmt.Errorf("committing: %w", err)
 	}
 
-	return nil
+	return hash, nil
 }
 
 // authorEmail returns the commit author email derived from the manager's
@@ -976,7 +1033,7 @@ func trustedRemote(repo *git.Repository, remoteURL string) *gogit.Remote {
 // caller's own earlier check (necessarily separate from the push itself)
 // cannot: a commit landing between that check and this call still fails the
 // push instead of being silently discarded by the plain Force push below.
-func (m *Manager) forcePushBranch(ctx context.Context, repo *git.Repository, ref plumbing.ReferenceName, remoteURL string, requireRemote plumbing.Hash) error {
+func (m *Manager) forcePushBranch(ctx context.Context, repo *git.Repository, source string, ref plumbing.ReferenceName, remoteURL string, requireRemote plumbing.Hash) error {
 	if remoteURL == "" {
 		return errors.New("refusing to push: no trusted remote URL")
 	}
@@ -986,9 +1043,9 @@ func (m *Manager) forcePushBranch(ctx context.Context, repo *git.Repository, ref
 		return fmt.Errorf("getting token: %w", err)
 	}
 
-	refSpec := gitconfig.RefSpec(fmt.Sprintf("%s:%s", ref.String(), ref.String()))
-	pushHeadSHA := ""
-	if headRef, herr := repo.Reference(ref, true); herr == nil {
+	refSpec := gitconfig.RefSpec(fmt.Sprintf("%s:%s", source, ref.String()))
+	pushHeadSHA := source
+	if headRef, herr := repo.Reference(ref, true); source == ref.String() && herr == nil {
 		pushHeadSHA = headRef.Hash().String()
 	}
 	clog.InfoContext(ctx, "Force pushing branch", "ref", ref.String(), "head_sha", pushHeadSHA, "remote", remoteURL, "require_remote", requireRemote.String())

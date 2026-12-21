@@ -37,6 +37,42 @@ const maxLoggedDrops = 100
 // and base content that distinguish a symlink replaced by a file and a tracked
 // binary from new binary content. A nil baseTree treats every path as new.
 func Stage(ctx context.Context, wt *gogit.Worktree, baseTree *object.Tree, scope *Scope, d Denylist) (Result, error) {
+	res, err := planWorktree(ctx, wt, baseTree, scope, d)
+	if err != nil {
+		return Result{}, err
+	}
+	scope.recordDropped(res.Dropped)
+
+	// Stage the kept paths. Stage runs once, single-threaded, before the commit,
+	// so go-git's non-atomic index writes do not race.
+	for _, c := range res.Staged {
+		if err := stageOne(wt, c); err != nil {
+			return Result{}, fmt.Errorf("staging %q: %w", c.Path, err)
+		}
+	}
+
+	logDropped(ctx, res.Dropped)
+	return res, nil
+}
+
+type workflowPreviewKey struct{}
+
+// WithWorkflowEditPreview lets Preview account for a workflow-edit label
+// observed before the agent ran. Stage still requires a fresh declaration.
+func WithWorkflowEditPreview(ctx context.Context) context.Context {
+	return context.WithValue(ctx, workflowPreviewKey{}, true)
+}
+
+// Preview classifies the paths expected to ship without changing the index
+// or scope. Stage repeats the check using the final workflow declaration.
+func Preview(ctx context.Context, wt *gogit.Worktree, baseTree *object.Tree, scope *Scope, d Denylist) (Result, error) {
+	if preview, _ := ctx.Value(workflowPreviewKey{}).(bool); preview {
+		d.DenyWorkflowEdits = false
+	}
+	return planWorktree(ctx, wt, baseTree, scope, d)
+}
+
+func planWorktree(ctx context.Context, wt *gogit.Worktree, baseTree *object.Tree, scope *Scope, d Denylist) (Result, error) {
 	status, err := wt.Status()
 	if err != nil {
 		return Result{}, fmt.Errorf("reading worktree status: %w", err)
@@ -78,17 +114,6 @@ func Stage(ctx context.Context, wt *gogit.Worktree, baseTree *object.Tree, scope
 
 	res := Plan(changes, d)
 	res.Dropped = append(res.Dropped, inspectDrops...)
-	scope.recordDropped(res.Dropped)
-
-	// Stage the kept paths. Stage runs once, single-threaded, before the commit,
-	// so go-git's non-atomic index writes do not race.
-	for _, c := range res.Staged {
-		if err := stageOne(wt, c); err != nil {
-			return Result{}, fmt.Errorf("staging %q: %w", c.Path, err)
-		}
-	}
-
-	logDropped(ctx, res.Dropped)
 	return res, nil
 }
 

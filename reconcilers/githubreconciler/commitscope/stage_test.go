@@ -45,6 +45,17 @@ func TestStageIntentAndDenylist(t *testing.T) {
 	scope := NewScope()
 	scope.Touch("new.go", "remove.go", "assets.bin")
 
+	preview, err := Preview(t.Context(), wt, base, scope, DefaultDenylist())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(scope.Dropped()) != 0 {
+		t.Fatal("preview recorded drops")
+	}
+	status, err := wt.Status()
+	if err != nil || status.File("new.go").Staging != gogit.Untracked {
+		t.Fatalf("preview changed index: %v, %v", status, err)
+	}
 	res, err := Stage(t.Context(), wt, base, scope, DefaultDenylist())
 	if err != nil {
 		t.Fatalf("Stage: %v", err)
@@ -61,6 +72,9 @@ func TestStageIntentAndDenylist(t *testing.T) {
 	}
 
 	dropped := droppedPaths(res)
+	if want := droppedPaths(preview); !slices.Equal(dropped, want) {
+		t.Fatalf("dropped paths: got %v, want %v", dropped, want)
+	}
 	for _, p := range []string{"cmd/tool/tool", "coverage.out", "infra/.terraform/providers/x", "notes.txt"} {
 		if !slices.Contains(dropped, p) {
 			t.Errorf("dropped: got = %v, want to contain %q", dropped, p)
@@ -173,7 +187,15 @@ func TestStageWorkflowEdits(t *testing.T) {
 				scope.DeclareWorkflowEdit()
 			}
 
-			res, err := Stage(t.Context(), wt, base, scope, dl)
+			ctx := WithWorkflowEditPreview(t.Context())
+			preview, err := Preview(ctx, wt, base, scope, dl)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(preview.Staged) != 3 {
+				t.Fatalf("preview: got = %v, want all three edits", stagedPaths(preview))
+			}
+			res, err := Stage(ctx, wt, base, scope, dl)
 			if err != nil {
 				t.Fatalf("Stage: %v", err)
 			}
