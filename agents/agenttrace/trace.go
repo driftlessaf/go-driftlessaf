@@ -93,14 +93,14 @@ type testInvocationRecordingKey struct{}
 
 // WithTestInvocationRecording opts in to structural test identities after the
 // receiving trace recorder's schema has been deployed. It is off by default.
-// Only the OpenAI chat-completion executor records these identities; an empty
-// association from another executor does not mean no test was produced.
+// The OpenAI chat-completion and Claude executors record these identities.
+// An empty association from another executor does not mean no test was produced.
 func WithTestInvocationRecording(ctx context.Context, enabled bool) context.Context {
 	return context.WithValue(ctx, testInvocationRecordingKey{}, enabled)
 }
 
 // ProducedTestInvocation identifies a test created by a successful run_test
-// result on an opted-in OpenAI chat-completion turn. The ID is seat-scoped,
+// result on an opted-in OpenAI chat-completion or Claude turn. The ID is seat-scoped,
 // not global. Calls to wait_test and kill_test do not create associations.
 // This association does not assign the turn's token usage to the test.
 type ProducedTestInvocation struct {

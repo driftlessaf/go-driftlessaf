@@ -811,7 +811,7 @@ func (e *executor[Request, Response]) runConversation(
 	// The committed return reports that the terminal submit tool accepted the
 	// call and the registered result validators passed, so resultPtr holds the
 	// run's final result — even when that result is the zero value.
-	executeToolCall := func(toolUse anthropic.ToolUseBlock, resultPtr *Response) (anthropic.ContentBlockParamUnion, bool, error) {
+	executeToolCall := func(toolUse anthropic.ToolUseBlock, resultPtr *Response, llmTurn *agenttrace.LLMTurn[Response]) (anthropic.ContentBlockParamUnion, bool, error) {
 		kvs := []any{"tool", argLog.ToolName(toolUse.Name), "id", toolUse.ID}
 		var args map[string]any
 		if err := json.Unmarshal(normalizeToolUseInput(toolUse.Input), &args); err == nil {
@@ -826,6 +826,9 @@ func (e *executor[Request, Response]) runConversation(
 		case ok:
 			// Execute registered handler with result pointer
 			result = meta.Handler(ctx, toolUse, trace, resultPtr)
+			if llmTurn != nil {
+				llmTurn.RecordProducedTestInvocation(toolUse.ID, toolUse.Name, result)
+			}
 			// The model supplies a universal `reasoning` argument on every
 			// call (auto-injected into each tool schema), but handlers record
 			// curated param maps that drop it. Merge it back onto the
@@ -908,7 +911,7 @@ func (e *executor[Request, Response]) runConversation(
 			committed bool
 		)
 		err := execshared.Guard(toolCall.Name, func() (err error) {
-			result, committed, err = executeToolCall(toolCall, finalResultPtr)
+			result, committed, err = executeToolCall(toolCall, finalResultPtr, nil)
 			return err
 		})
 		if err != nil {
@@ -1404,7 +1407,7 @@ func (e *executor[Request, Response]) runConversation(
 				func(toolUse anthropic.ToolUseBlock) bool { return tools[toolUse.Name].AfterSiblings },
 				func(toolUse anthropic.ToolUseBlock) bool { return heldOut(toolUse.Name) },
 				func(i int, toolUse anthropic.ToolUseBlock) {
-					res, committed, cerr := executeToolCall(toolUse, &perCallResults[i])
+					res, committed, cerr := executeToolCall(toolUse, &perCallResults[i], llmTurn)
 					outcomes[i] = toolOutcome{result: res, committed: committed, err: cerr}
 				}); err != nil {
 				return response, true, err
