@@ -1,0 +1,78 @@
+/*
+Copyright 2026 Chainguard, Inc.
+SPDX-License-Identifier: Apache-2.0
+*/
+
+// Package mcpevents implements the client side of poll delivery in the Model
+// Context Protocol (MCP) events extension, io.modelcontextprotocol/events.
+//
+// The extension lets a server tell a client that something happened
+// upstream. A server lists its event types with events/list. A client then
+// polls one event type, with arguments and a cursor, through events/poll,
+// and gets back the events since the cursor and a new cursor. The extension
+// is defined for protocol revision 2026-07-28 and later. Its specification is
+// Beta, so its wire format can still change.
+//
+// # Off by default
+//
+// Nothing in this package runs unless the caller uses it. [NewClient]
+// refuses a session whose server did not advertise the extension on a
+// 2026-07-28 session, so a [Client] never sends an events/* request to a
+// server that does not support it. The client does not declare the extension
+// in its own capabilities, which the specification makes optional.
+//
+// # Sessions
+//
+// A [Client] works on an [mcp.ClientSession] that meets two conditions, and
+// mcpclient.Connect opens such sessions:
+//
+//   - The session's client has the events methods registered with
+//     [AddMethods].
+//   - Its Streamable HTTP transport sends requests through [NewTransport].
+//     Over that transport the specification requires an Mcp-Name header
+//     with the event name on events/poll, which the MCP SDK sets only for
+//     tools, prompts and resources. A server that follows the specification
+//     answers a poll without it with HTTP 400 and error code -32020.
+//
+// # Polling
+//
+// [Client.List] reads every page of events/list. [Client.Poll] sends one
+// events/poll request. The caller owns the
+// subscription state: the event name, the arguments and the cursor. A nil
+// cursor starts from now. The result's Cursor replaces the caller's.
+// [PollEventsResult.Wait] gives the time to wait before the next poll, with
+// a floor, because a server can ask for no wait at all. It is zero while
+// HasMore is true, so limit how many polls run back to back. Truncated
+// reports a gap, not an error: the caller keeps the new cursor and goes on.
+//
+// # Limits
+//
+// Each request has a timeout of 30 seconds, which [WithRequestTimeout]
+// changes. [NewTransport] refuses a response body larger than 10 MiB. A
+// response that is too large is refused again on the next poll from the same
+// cursor: lower MaxEvents or MaxAgeMs to get past it.
+//
+// # Errors
+//
+// Errors from the server reach the caller as the MCP SDK's *jsonrpc.Error
+// values. The server ends a poll subscription by answering the next poll with
+// one of these codes, so stop polling:
+//
+//   - [CodeForbidden]: the principal has no access, or lost it.
+//   - [CodeNotFound]: the event type was removed. List again to see what
+//     replaced it.
+//   - [CodeUnsupported]: the server does not offer the event type in this
+//     way. When the reason in its data is "schema_changed", list again and
+//     start over with a nil cursor.
+//   - -32602 (invalid params): the arguments do not match the input schema.
+//
+// Any other error leaves the subscription as it was: [CodeResourceExhausted],
+// an internal error, a timeout, or an HTTP status such as 429 or 503. Keep
+// the cursor and poll again after a delay that grows with each failure.
+//
+// # Untrusted data
+//
+// Event types and occurrences come from the server. Treat event data the way
+// a tool result is treated before it reaches a model: it may carry prompt
+// injection, malformed values or personal data.
+package mcpevents

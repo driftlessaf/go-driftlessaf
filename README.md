@@ -40,6 +40,10 @@ can also serve any set of tools as an MCP server.
 - **MCP server**: Serves `toolcall.Tool` definitions as an MCP server, over
   stdio or Streamable HTTP, with optional Bearer token checks
   ([`agents/toolcall/mcpserver`](./agents/toolcall/mcpserver/)).
+- **MCP events**: Lists a server's event types and polls one of them, through
+  the MCP events extension (`io.modelcontextprotocol/events`, Beta), on a
+  session that `mcpclient.Connect` opened
+  ([`agents/toolcall/mcpevents`](./agents/toolcall/mcpevents/)).
 
 A remote server chooses its own tool names, listings and results, so the
 client checks each step of a request:

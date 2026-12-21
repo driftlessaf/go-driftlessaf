@@ -26,7 +26,7 @@ SPDX-License-Identifier: Apache-2.0
 // its tools, and converts them to [toolcall.Tool] definitions. Tool names are
 // prefixed with the server name (e.g., "myserver__read_file"). [Connect]
 // opens a single session for callers that drive the MCP SDK's session
-// directly.
+// directly. Package mcpevents polls a server's events on such a session.
 //
 // # Limits on what a server can do
 //

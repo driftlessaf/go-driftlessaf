@@ -21,6 +21,7 @@ import (
 
 	"chainguard.dev/driftlessaf/agents/agenttrace"
 	"chainguard.dev/driftlessaf/agents/toolcall"
+	"chainguard.dev/driftlessaf/agents/toolcall/mcpevents"
 	"chainguard.dev/driftlessaf/agents/toolcall/params"
 	"github.com/chainguard-dev/clog"
 	sdkauth "github.com/modelcontextprotocol/go-sdk/auth"
@@ -309,6 +310,10 @@ func allowedTools(offered []*mcp.Tool, allow []string) (kept []*mcp.Tool, skippe
 // sc.Tools or sc.MaxResultBytes, which govern the tools NewProvider
 // registers. The caller closes the session.
 //
+// The session is ready for an mcpevents.Client: Connect registers the events
+// methods and routes requests through mcpevents.NewTransport. Neither sends
+// anything until the caller uses mcpevents.
+//
 // Connect refuses a URL that does not use https, before it sends any
 // request. It allows plain http in two cases: the host is a loopback IP
 // address, as for a local or test server, or sc.AllowPlainHTTP is set.
@@ -335,6 +340,9 @@ func Connect(ctx context.Context, name string, sc ServerConfig, auth Authenticat
 		Name:    name + "-client",
 		Version: "0.1.0",
 	}, nil)
+	if err := mcpevents.AddMethods(client); err != nil {
+		return nil, fmt.Errorf("server %q: %w", name, err)
+	}
 
 	// A failed handshake ends with initialize: the MCP SDK falls back to it
 	// when server/discover fails. A successful one renames the span.
@@ -345,11 +353,11 @@ func Connect(ctx context.Context, name string, sc ServerConfig, auth Authenticat
 	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
 		Endpoint: sc.URL,
 		HTTPClient: &http.Client{
-			Transport: &statusTransport{base: &authTransport{
+			Transport: &statusTransport{base: mcpevents.NewTransport(&authTransport{
 				base:   http.DefaultTransport,
 				auth:   auth,
 				origin: origin,
-			}},
+			})},
 			CheckRedirect: sameOriginRedirects(name, origin),
 		},
 		OAuthHandler: sc.OAuthHandler,
