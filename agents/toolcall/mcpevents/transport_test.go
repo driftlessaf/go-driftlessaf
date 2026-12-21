@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -54,30 +55,43 @@ func (c *captureTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 }
 
 func TestTransport(t *testing.T) {
+	params := map[string]string{
+		"Mcp-Param-Package": "curl",
+		"Mcp-Param-Arch":    "=?base64?YWFyY2g2NA==?=",
+	}
 	tests := []struct {
 		name string
 		// route, when set, is the routing the request's context carries.
 		route *routing
 		// method is the request's Mcp-Method header.
-		method   string
-		wantName string
-		wantSet  bool
+		method string
+		// want are the Mcp-Name and Mcp-Param-* headers the base transport
+		// must receive.
+		want map[string]string
 	}{{
 		name:   "no routing",
 		method: MethodPoll,
 	}, {
-		name:     "poll request",
-		route:    &routing{method: MethodPoll, name: "package.published"},
-		method:   MethodPoll,
-		wantName: "package.published",
-		wantSet:  true,
+		name:   "poll request",
+		route:  &routing{method: MethodPoll, name: "package.published"},
+		method: MethodPoll,
+		want:   map[string]string{"Mcp-Name": "package.published"},
+	}, {
+		name:   "poll request with argument headers",
+		route:  &routing{method: MethodPoll, name: "package.published", params: params},
+		method: MethodPoll,
+		want: map[string]string{
+			"Mcp-Name":          "package.published",
+			"Mcp-Param-Package": "curl",
+			"Mcp-Param-Arch":    "=?base64?YWFyY2g2NA==?=",
+		},
 	}, {
 		name:   "list request",
 		route:  &routing{method: MethodList},
 		method: MethodList,
 	}, {
 		name:   "another request of the same call",
-		route:  &routing{method: MethodPoll, name: "package.published"},
+		route:  &routing{method: MethodPoll, name: "package.published", params: params},
 		method: "notifications/cancelled",
 	}}
 	for _, tc := range tests {
@@ -99,16 +113,26 @@ func TestTransport(t *testing.T) {
 			}
 			_ = resp.Body.Close()
 
-			got, set := base.req.Header[nameHeader]
-			if set != tc.wantSet || (set && got[0] != tc.wantName) {
-				t.Errorf("Mcp-Name: got = %q (set %t), want = %q (set %t)", got, set, tc.wantName, tc.wantSet)
+			if diff := cmp.Diff(tc.want, routingHeaders(base.req.Header), cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("routing headers (-want, +got):\n%s", diff)
 			}
 			// A RoundTripper must not change the request it is given.
-			if _, ok := req.Header[nameHeader]; ok {
-				t.Error("RoundTrip changed the caller's request headers")
+			if got := routingHeaders(req.Header); len(got) != 0 {
+				t.Errorf("RoundTrip changed the caller's request headers: %v", got)
 			}
 		})
 	}
+}
+
+// routingHeaders returns the Mcp-Name and Mcp-Param-* headers in h.
+func routingHeaders(h http.Header) map[string]string {
+	out := make(map[string]string)
+	for k, v := range h {
+		if k == nameHeader || strings.HasPrefix(k, paramHeaderPrefix) {
+			out[k] = strings.Join(v, ",")
+		}
+	}
+	return out
 }
 
 func TestCheckSession(t *testing.T) {

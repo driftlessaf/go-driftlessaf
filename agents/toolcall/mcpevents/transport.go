@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 )
 
 // Headers of the Streamable HTTP transport that route a request.
@@ -23,7 +24,8 @@ const (
 // eventsPrefix starts the name of every method of the events extension.
 const eventsPrefix = "events/"
 
-// maxResponseBytes caps the body of one events/* response. The MCP SDK reads
+// maxResponseBytes caps the body of one events/poll response, and of all the
+// pages of one List together, which are in memory at once. The MCP SDK reads
 // a JSON response whole, so without a cap a server could exhaust the memory
 // of a process that polls it.
 const maxResponseBytes = 10 << 20
@@ -41,6 +43,12 @@ type routing struct {
 	// name is the event name for the Mcp-Name header. It is empty for
 	// events/list, which has none.
 	name string
+	// params are the Mcp-Param-* headers, keyed by full header name, with
+	// their values already encoded.
+	params map[string]string
+	// left, when set, is how many bytes the responses may still give. The
+	// pages of a list share one.
+	left *atomic.Int64
 }
 
 // withRouting returns ctx carrying r for the transport.
@@ -48,11 +56,12 @@ func withRouting(ctx context.Context, r routing) context.Context {
 	return context.WithValue(ctx, routingKey{}, r)
 }
 
-// NewTransport returns an [http.RoundTripper] that adds the Mcp-Name header
-// to the events/poll requests a [Client] sends, and fails the read of an
-// events/* response body after 10 MiB, also when the MCP SDK resumes its
-// stream. It passes every other request to base unchanged. A nil base means
-// [http.DefaultTransport]. It is safe for concurrent use when base is.
+// NewTransport returns an [http.RoundTripper] that adds the Mcp-Name and
+// Mcp-Param-* headers to the events/poll requests a [Client] sends, and fails
+// the read of an events/* response body after 10 MiB, also when the MCP SDK
+// resumes its stream. It passes every other request to base unchanged. A nil
+// base means [http.DefaultTransport]. It is safe for concurrent use when base
+// is.
 //
 // Put it in the HTTPClient of the session's
 // [mcp.StreamableClientTransport]. mcpclient.Connect does.
@@ -74,7 +83,7 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	// The context reaches every HTTP request the call makes. All of them get
 	// the cap: the GET with which the MCP SDK resumes an interrupted stream
 	// has no Mcp-Method, but carries the answer. Only the events/* request
-	// itself gets the header.
+	// itself gets the headers.
 	r, inCall := req.Context().Value(routingKey{}).(routing)
 	if !inCall && !strings.HasPrefix(method, eventsPrefix) {
 		return t.base.RoundTrip(req)
@@ -82,40 +91,60 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if r.name != "" && method == r.method {
 		req = req.Clone(req.Context())
 		req.Header.Set(nameHeader, encodeHeaderValue(r.name))
+		for k, v := range r.params {
+			req.Header.Set(k, v)
+		}
 	}
 	resp, err := t.base.RoundTrip(req)
 	if err != nil {
 		return nil, err
 	}
-	resp.Body = &cappedBody{ReadCloser: resp.Body, left: maxResponseBytes}
+	left := r.left
+	if left == nil {
+		left = newBudget()
+	}
+	resp.Body = &cappedBody{ReadCloser: resp.Body, left: left}
 	return resp, nil
 }
 
-// cappedBody is a response body whose reads fail once it has given
-// maxResponseBytes and holds more.
+// newBudget returns a count of maxResponseBytes for a routing or a body.
+func newBudget() *atomic.Int64 {
+	left := new(atomic.Int64)
+	left.Store(maxResponseBytes)
+	return left
+}
+
+// cappedBody is a response body whose reads fail once left bytes were read
+// and it holds more.
 type cappedBody struct {
 	io.ReadCloser
-	// left is how many bytes the body may still give, or -1 past the cap.
-	left int64
+	// left is how many bytes the body may still give, or negative past the
+	// cap. It is atomic because the MCP SDK may still drain one page's body
+	// when it reads the next.
+	left *atomic.Int64
 }
 
 func (b *cappedBody) Read(p []byte) (int, error) {
-	if b.left < 0 {
-		return 0, fmt.Errorf("mcpevents: the response is larger than %d bytes", maxResponseBytes)
+	left := b.left.Load()
+	if left < 0 {
+		return 0, errTooLarge
 	}
 	// Ask for one byte more than is left, to tell a body that ends at the cap
 	// from one that goes on.
-	if int64(len(p)) > b.left+1 {
-		p = p[:b.left+1]
+	if int64(len(p)) > left+1 {
+		p = p[:left+1]
 	}
 	n, err := b.ReadCloser.Read(p)
-	if int64(n) > b.left {
-		n, b.left = int(b.left), -1
-		return n, fmt.Errorf("mcpevents: the response is larger than %d bytes", maxResponseBytes)
+	if int64(n) > left {
+		b.left.Store(-1)
+		return int(left), errTooLarge
 	}
-	b.left -= int64(n)
+	b.left.Add(-int64(n))
 	return n, err
 }
+
+// errTooLarge fails the read of a response past the cap.
+var errTooLarge = fmt.Errorf("mcpevents: the server sent more than %d bytes", maxResponseBytes)
 
 // Markers of a Base64-wrapped header value.
 const (

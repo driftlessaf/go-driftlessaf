@@ -23,10 +23,15 @@ const (
 	MethodPoll = "events/poll"
 )
 
+// CodeHeaderMismatch is the JSON-RPC error code that a Streamable HTTP server
+// returns, with HTTP 400, when the Mcp-Name or an Mcp-Param-* header is
+// missing or does not match the request body. The MCP specification defines
+// it for every method, not only for events.
+const CodeHeaderMismatch = mcp.CodeHeaderMismatch
+
 // JSON-RPC error codes that the events extension defines. A server also uses
 // -32602 (invalid params) for arguments that do not match an event type's
-// input schema, and -32020 (header mismatch) for routing headers that do not
-// match the request body.
+// input schema, and [CodeHeaderMismatch] for routing headers.
 const (
 	// CodeNotFound reports an unknown event name. Its data's kind field is
 	// "event".
@@ -61,7 +66,7 @@ const (
 type EventType struct {
 	// Name identifies the event type in events/poll.
 	Name string `json:"name"`
-	// Title is an optional display name. Display Name when it is empty.
+	// Title is an optional display name. Show Name when it is empty.
 	Title string `json:"title,omitempty"`
 	// Description says when the event occurs.
 	Description string `json:"description"`
@@ -120,7 +125,11 @@ type PollEventsParams struct {
 	// Name is the event type to poll.
 	Name string `json:"name"`
 	// Arguments are the subscription's arguments, as the event type's
-	// InputSchema describes them.
+	// InputSchema describes them. Each argument that the schema marks with
+	// x-mcp-header must be a string, a boolean or an integer within
+	// 2^53 - 1 of zero, because it also travels in an Mcp-Param-* header.
+	// Proxies on the way can read and log those headers. The server chooses
+	// which arguments to mark, so put no secret in any of them.
 	Arguments map[string]any `json:"arguments,omitempty"`
 	// Cursor is the Cursor of the last poll result. Nil starts from now: the
 	// server returns no events and a cursor for later polls.

@@ -29,10 +29,12 @@ SPDX-License-Identifier: Apache-2.0
 //   - The session's client has the events methods registered with
 //     [AddMethods].
 //   - Its Streamable HTTP transport sends requests through [NewTransport].
-//     Over that transport the specification requires an Mcp-Name header
-//     with the event name on events/poll, which the MCP SDK sets only for
-//     tools, prompts and resources. A server that follows the specification
-//     answers a poll without it with HTTP 400 and error code -32020.
+//     Over that transport the specification requires two kinds of header
+//     on events/poll: Mcp-Name with the event name, and an Mcp-Param-*
+//     header for each argument that the event type's input schema marks
+//     with x-mcp-header. The MCP SDK sets them only for tools, prompts and
+//     resources. A server that follows the specification answers a poll
+//     without them with HTTP 400 and [CodeHeaderMismatch].
 //
 // # Polling
 //
@@ -48,11 +50,21 @@ SPDX-License-Identifier: Apache-2.0
 // # Limits
 //
 // Each request has a timeout of 30 seconds, which [WithRequestTimeout]
-// changes. [NewTransport] refuses a response body larger than 10 MiB. A
-// response that is too large is refused again on the next poll from the same
-// cursor: lower MaxEvents or MaxAgeMs to get past it.
+// changes. [NewTransport] refuses a response body larger than 10 MiB, and
+// List refuses pages that are larger than that together. A poll response
+// that is too large is refused again on the next poll from the same cursor:
+// lower MaxEvents or MaxAgeMs to get past it.
 //
 // # Errors
+//
+// A Client keeps the x-mcp-header annotations of the event types that List
+// returns, and Poll calls List first for an event type it does not know.
+// List drops an event type whose annotations break the specification, so
+// Poll refuses it with [ErrUnknownEventType]. When a server answers
+// [CodeHeaderMismatch], Poll lists again and retries once if the event
+// type's annotations changed. Polls share these lists and limit how often
+// they send them, so use one Client for all the polls of a session. A poll
+// whose list failed returns [ErrListFailed]: retry it like a timeout.
 //
 // Errors from the server reach the caller as the MCP SDK's *jsonrpc.Error
 // values. The server ends a poll subscription by answering the next poll with
