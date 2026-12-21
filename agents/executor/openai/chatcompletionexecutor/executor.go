@@ -326,7 +326,7 @@ func (e *executor[Request, Response]) Execute(
 	// accepted the call and the registered result validators passed, so
 	// resultPtr holds the run's final result — even when that result is the
 	// zero value.
-	executeToolCall := func(tc openai.ChatCompletionMessageToolCallUnion, args map[string]any, resultPtr *Response) (string, bool, error) {
+	executeToolCall := func(tc openai.ChatCompletionMessageToolCallUnion, args map[string]any, resultPtr *Response, llmTurn *agenttrace.LLMTurn[Response]) (string, bool, error) {
 		kvs := []any{"tool", argLog.ToolName(tc.Function.Name), "id", tc.ID}
 		kvs = argLog.AppendArgs(kvs, tc.Function.Name, args)
 		clog.InfoContext(ctx, "Executing tool call", kvs...)
@@ -337,6 +337,7 @@ func (e *executor[Request, Response]) Execute(
 		case ok:
 			e.telemetry.RecordToolCall(ctx, tc.Function.Name)
 			res = meta.Handler(ctx, tc, trace, resultPtr)
+			llmTurn.RecordProducedTestInvocation(tc.ID, tc.Function.Name, res)
 			// Preserve the model's universal `reasoning` argument on the
 			// recorded call (handlers record curated param maps that drop it).
 			if r, ok := args["reasoning"].(string); ok {
@@ -508,7 +509,7 @@ func (e *executor[Request, Response]) Execute(
 				func(tc openai.ChatCompletionMessageToolCallUnion) bool { return tools[tc.Function.Name].AfterSiblings },
 				func(tc openai.ChatCompletionMessageToolCallUnion) bool { return heldOut(tc.Function.Name) },
 				func(i int, tc openai.ChatCompletionMessageToolCallUnion) {
-					resJSON, committed, cerr := executeToolCall(tc, parsedArgs[i], &perCallResults[i])
+					resJSON, committed, cerr := executeToolCall(tc, parsedArgs[i], &perCallResults[i], llmTurn)
 					if cerr != nil {
 						outcomes[i] = toolOutcome{err: cerr}
 						return

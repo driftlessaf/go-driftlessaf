@@ -89,6 +89,26 @@ func WithNameFn(fn func(ExecutionContext) string) StartTraceOption {
 	}
 }
 
+type testInvocationRecordingKey struct{}
+
+// WithTestInvocationRecording opts in to structural test identities after the
+// receiving trace recorder's schema has been deployed. It is off by default.
+// Only the OpenAI chat-completion executor records these identities; an empty
+// association from another executor does not mean no test was produced.
+func WithTestInvocationRecording(ctx context.Context, enabled bool) context.Context {
+	return context.WithValue(ctx, testInvocationRecordingKey{}, enabled)
+}
+
+// ProducedTestInvocation identifies a test created by a successful run_test
+// result on an opted-in OpenAI chat-completion turn. The ID is seat-scoped,
+// not global. Calls to wait_test and kill_test do not create associations.
+// This association does not assign the turn's token usage to the test.
+type ProducedTestInvocation struct {
+	ToolCallID string `json:"tool_call_id"`
+	TestID     int    `json:"test_id"`
+	Subject    string `json:"subject"`
+}
+
 // ReasoningContent represents internal reasoning from an LLM
 type ReasoningContent struct {
 	Thinking string `json:"thinking"`
@@ -141,7 +161,8 @@ type ToolCall[T any] struct {
 // of a single model roundtrip and must not hand it across goroutines. The
 // lifecycle methods (RecordTokens, End) read and mutate the accumulated record
 // without locking because the contract is single-goroutine-per-turn, mirroring
-// ToolCall.
+// ToolCall. RecordProducedTestInvocation is the exception: concurrent tool
+// handlers may call it before the turn ends.
 type LLMTurn[T any] struct {
 	span    oteltrace.Span
 	trace   *Trace[T]
@@ -171,11 +192,12 @@ type LLMTurn[T any] struct {
 // CloudEvent payload). Token counts reflect a single turn rather than
 // cumulative totals on the parent Trace.
 type RecordedTurn struct {
-	Index        int    `json:"index"`
-	Model        string `json:"model,omitempty"`
-	Provider     string `json:"provider,omitempty"`
-	System       string `json:"system,omitempty"`
-	LogicalModel string `json:"logical_model,omitempty"`
+	Index                   int                      `json:"index"`
+	ProducedTestInvocations []ProducedTestInvocation `json:"produced_test_invocations,omitempty"`
+	Model                   string                   `json:"model,omitempty"`
+	Provider                string                   `json:"provider,omitempty"`
+	System                  string                   `json:"system,omitempty"`
+	LogicalModel            string                   `json:"logical_model,omitempty"`
 	// ProviderModelID is the exact model ID sent to the provider, such as an
 	// inference profile ARN, when it differs from Model. Model reports the
 	// logical model when one is set.
@@ -407,7 +429,8 @@ type Trace[T any] struct {
 	// spanEmitter, when non-nil, receives a RecordedSpan from LLMTurn.End
 	// for every turn that recorded a prompt payload. Wired by the
 	// CloudEvent-emitting tracer; nil for the default tracer.
-	spanEmitter SpanEmitter
+	spanEmitter           SpanEmitter
+	recordTestInvocations bool
 }
 
 // otelTracer fetches this package's tracer from the global provider.
@@ -509,14 +532,16 @@ func newTrace[T any](ctx context.Context, prompt string, opts ...StartTraceOptio
 		otelTraceID = sc.TraceID().String()
 	}
 
+	recordTestInvocations, _ := ctx.Value(testInvocationRecordingKey{}).(bool)
 	return &Trace[T]{
-		ID:          generateTraceID(),
-		OTelTraceID: otelTraceID,
-		InputPrompt: prompt,
-		ExecContext: execCtx,
-		ToolCalls:   []*ToolCall[T]{},
-		StartTime:   time.Now(),
-		Metadata:    make(map[string]any),
+		recordTestInvocations: recordTestInvocations,
+		ID:                    generateTraceID(),
+		OTelTraceID:           otelTraceID,
+		InputPrompt:           prompt,
+		ExecContext:           execCtx,
+		ToolCalls:             []*ToolCall[T]{},
+		StartTime:             time.Now(),
+		Metadata:              make(map[string]any),
 		// Derive the payload-side agent name from the same o.agentName the
 		// gen_ai.agent.name span attr uses, so BQ rows and OTel spans always
 		// agree. o.agentName is seeded from WithDefaultAgentName(ctx) and
@@ -911,6 +936,31 @@ func (lt *LLMTurn[T]) Fail(err error) {
 	}
 }
 
+// RecordProducedTestInvocation accepts only the structured result of run_test,
+// never its requested arguments or a wait/kill echo. Parallel tool handlers may
+// call this method concurrently, but all must finish before End.
+func (lt *LLMTurn[T]) RecordProducedTestInvocation(toolCallID, toolName string, result map[string]any) {
+	if !lt.trace.recordTestInvocations || toolName != "run_test" || toolCallID == "" {
+		return
+	}
+	id, ok := result["test_id"].(int)
+	if !ok || id <= 0 {
+		return
+	}
+	subject, _ := result["subject"].(string)
+	status, _ := result["status"].(string)
+	if (subject != "build" && subject != "oracle") || (status != "running" && status != "completed") {
+		return
+	}
+	lt.trace.mu.Lock()
+	defer lt.trace.mu.Unlock()
+	lt.record.ProducedTestInvocations = append(lt.record.ProducedTestInvocations, ProducedTestInvocation{
+		ToolCallID: toolCallID,
+		TestID:     id,
+		Subject:    subject,
+	})
+}
+
 // End ends the turn span and restores the trace context to before the turn.
 // It is idempotent: subsequent calls are no-ops. On the first call, it
 // appends the accumulated RecordedTurn to the parent trace's Turns slice,
@@ -925,6 +975,9 @@ func (lt *LLMTurn[T]) End() {
 		lt.record.EndTime = time.Now()
 		lt.trace.mu.Lock()
 		lt.trace.ctx = lt.prevCtx
+		slices.SortFunc(lt.record.ProducedTestInvocations, func(a, b ProducedTestInvocation) int {
+			return cmp.Or(strings.Compare(a.ToolCallID, b.ToolCallID), cmp.Compare(a.TestID, b.TestID), strings.Compare(a.Subject, b.Subject))
+		})
 		lt.trace.Turns = append(lt.trace.Turns, lt.record)
 		emitter := lt.trace.spanEmitter
 		emitCtx := lt.trace.ctx
@@ -947,6 +1000,7 @@ func (lt *LLMTurn[T]) End() {
 		// owns no shared array; any post-End append allocates fresh and
 		// writes into a private grave.
 		lt.record.Errors = nil
+		lt.record.ProducedTestInvocations = nil
 
 		// localSink is the type-erased process-global sink (SetLocalSpanSink),
 		// invoked in addition to the per-tracer emitter so an in-process

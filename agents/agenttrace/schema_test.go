@@ -98,6 +98,10 @@ func TestAgentTraceSchemaMatchesStruct(t *testing.T) {
 		tags: jsonTags(reflect.TypeFor[RecordedTurn]()),
 		cols: fieldsOf(cols, "turns"),
 	}, {
+		name: "turns.produced_test_invocations",
+		tags: jsonTags(reflect.TypeFor[ProducedTestInvocation]()),
+		cols: fieldsOf(fieldsOf(cols, "turns"), "produced_test_invocations"),
+	}, {
 		name: "turns.latency",
 		tags: jsonTags(reflect.TypeFor[TurnLatency]()),
 		cols: fieldsOf(fieldsOf(cols, "turns"), "latency"),

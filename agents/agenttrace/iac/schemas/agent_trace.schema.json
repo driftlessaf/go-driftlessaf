@@ -37,6 +37,16 @@
     "mode": "REPEATED",
     "fields": [
       {"name": "index", "type": "INTEGER", "mode": "NULLABLE"},
+      {
+        "name": "produced_test_invocations",
+        "type": "RECORD",
+        "mode": "REPEATED",
+        "fields": [
+          {"name": "tool_call_id", "type": "STRING", "mode": "NULLABLE"},
+          {"name": "test_id", "type": "INTEGER", "mode": "NULLABLE"},
+          {"name": "subject", "type": "STRING", "mode": "NULLABLE"}
+        ]
+      },
       {"name": "model", "type": "STRING", "mode": "NULLABLE"},
       {"name": "provider", "type": "STRING", "mode": "NULLABLE"},
       {"name": "system", "type": "STRING", "mode": "NULLABLE"},
