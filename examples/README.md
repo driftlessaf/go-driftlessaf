@@ -18,7 +18,7 @@ Examples demonstrating DriftlessAF: the reconciler pattern for GitHub automation
   AI-applied fixes.
 - **[mcp-tools/](./mcp-tools/)** — An agent that calls a remote MCP server's tools through
   `mcpclient`, and the server it calls, built with `mcpserver.NewHTTPHandler` and a Bearer
-  token verifier.
+  token verifier. A reconciler built on `mcpeventsreconciler` follows the server's events.
 - **[eval-suite/](./eval-suite/)** — An eval suite built on `agents/evals/evalcli`: cases
   from YAML files, trace and output scorers, the file sink and a threshold gate. It needs
   no cloud project.

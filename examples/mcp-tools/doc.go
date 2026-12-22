@@ -13,7 +13,8 @@ SPDX-License-Identifier: Apache-2.0
 //
 // The server also offers one event type, term.missing, through the MCP events
 // extension. A client polls for it with [mcpevents] to learn which terms
-// callers looked up in vain.
+// callers looked up in vain. [NewFollower] does so from a workqueue with
+// [mcpeventsreconciler], which keeps its position and recovers from errors.
 //
 // The agent, [NewAgentWithTarget], answers a [Question] with those tools, on
 // the provider and model of the target that [NewTarget] builds from a
@@ -24,6 +25,7 @@ SPDX-License-Identifier: Apache-2.0
 // token only to that server. [CheckTools] fails unless the server offers both
 // tools.
 //
-// The cmd/server and cmd/agent programs run the two parts. The package tests
-// run them together in one process, with no model and no network.
+// The cmd/server, cmd/agent and cmd/follower programs run the parts. The
+// package tests run them together in one process, with no model and no
+// network.
 package mcptools

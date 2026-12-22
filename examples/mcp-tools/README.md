@@ -3,7 +3,8 @@
 This example shows an agent that calls the tools of a remote
 [Model Context Protocol](https://modelcontextprotocol.io/) (MCP) server, and
 the server it calls. The server serves a small glossary. The agent answers a
-question with the glossary's definitions.
+question with the glossary's definitions. A follower learns from the server's
+events which terms the glossary lacks.
 
 ## Layout
 
@@ -13,9 +14,12 @@ question with the glossary's definitions.
 | [`events.go`](./events.go) | The server's event type, `term.missing`, which clients poll through the MCP events extension. |
 | [`agent.go`](./agent.go) | The agent: a `metaagent` agent whose tools come from `mcpclient.NewProvider`. |
 | [`backend.go`](./backend.go) | The model backend: `NewTarget` declares one route for the chosen provider and model, and returns the `metaagent.Target` that `NewAgentWithTarget` runs the agent on. |
+| [`follower.go`](./follower.go) | The follower: an `mcpeventsreconciler` reconciler that polls for `term.missing` events and reports their terms. |
 | [`cmd/server`](./cmd/server/main.go) | Runs the server. |
 | [`cmd/agent`](./cmd/agent/main.go) | Asks the agent a question and prints its answer. |
+| [`cmd/follower`](./cmd/follower/main.go) | Prints the terms that callers looked up in vain. |
 | [`mcptools_test.go`](./mcptools_test.go) | Runs the server and the agent's tools together in one process. |
+| [`follower_test.go`](./follower_test.go) | Runs the server and the follower together in one process. |
 
 ## The server
 
@@ -60,7 +64,8 @@ An event type is an `mcpevents.Source` with two functions:
 - `Poll` returns the events after a cursor. The cursor holds the client's
   whole position, so the server keeps no state for each client.
 
-A client polls on a session from `mcpclient.Connect`:
+A client polls on a session from `mcpclient.Connect`. To follow events for a
+long time, use a reconciler instead, as [the follower](#the-follower) does.
 
 ```go
 session, err := mcpclient.Connect(ctx, "glossary", serverConfig, authenticator)
@@ -87,6 +92,52 @@ share.
 
 A caller of `define` wrote the term in the event. Treat it as untrusted input
 before you give it to a model.
+
+## The follower
+
+A long-lived client has to keep its cursor across restarts, wait between
+polls, and recover from errors. `mcpeventsreconciler` does this from a
+workqueue. One key of the queue is one subscription, and each reconcile polls
+the server once or more, calls a handler, saves the cursor and asks to be
+requeued. `NewFollower` subscribes to `term.missing`:
+
+```go
+mcpeventsreconciler.New(connect, store, handle, []mcpeventsreconciler.Subscription{{
+    Key:   "missing-terms",
+    Event: "term.missing",
+}})
+```
+
+- `connect` opens the session with `mcpclient.Connect`.
+- `store` keeps the cursor. `blob.NewMem` keeps it in memory, and the
+  `store/blob/gcs` package in a Cloud Storage bucket.
+- `handle` gets the new events, and passes their terms to the `report`
+  function of `NewFollower`. It skips an event without a valid term, because
+  an error would bring the same event back.
+
+The cursor moves only after `handle` succeeds, so `report` can get the same
+terms twice and must be safe to run again.
+
+Events are hints. When `Batch.Resync` is set, the server may have dropped some,
+and a handler should read the real state. This server keeps no other record of
+the terms it lacks, so the follower only logs a warning. A program that writes
+definitions should check `list_terms` before it writes one. It should not check
+with `define`, because each miss records another event.
+
+`cmd/follower` runs the queue and the store in memory, so it needs no other
+service. A deployed follower serves a durable workqueue and keeps its cursor in
+a bucket:
+
+```go
+follower, err := mcptools.NewFollower(url, tokens, gcs.New(bucket), report)
+// ...
+err = serve.ListenAndServe(ctx, follower)
+```
+
+Enqueue the keys that `follower.Keys()` returns when you deploy, and again
+every few hours. See the
+[package documentation](../../reconcilers/mcpeventsreconciler/doc.go) for the
+errors that end a subscription and how it recovers.
 
 ## The agent
 
@@ -131,7 +182,8 @@ the server offers both tools.
 
 The tests need no cloud credentials and no network. They serve the glossary
 on an in-process HTTP server, connect the agent's tool provider to it, and
-call the tools the way the agent does when its model asks for them:
+call the tools the way the agent does when its model asks for them. They also
+run the follower against that server:
 
 ```bash
 cd examples
@@ -156,11 +208,32 @@ export GCP_PROJECT_ID=my-project
 go run ./mcp-tools/cmd/agent "What does a reconciler do?"
 ```
 
+To see which terms the glossary lacks, start the follower in a third shell with
+the same `GLOSSARY_TOKEN`:
+
+```bash
+go run ./mcp-tools/cmd/follower
+```
+
+Then look up a term that the glossary does not define. The agent may see in
+`list_terms` that the term is missing and never call `define`, so call the tool
+yourself:
+
+```bash
+curl http://127.0.0.1:8080/mcp \
+  -H "Authorization: Bearer $GLOSSARY_TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"define","arguments":{"term":"workqueue"}}}'
+```
+
+The follower prints `"workqueue"` at its next poll, within about 35 seconds.
+
 | Variable | Program | Default |
 | --- | --- | --- |
-| `GLOSSARY_TOKEN` | both | (required) |
+| `GLOSSARY_TOKEN` | all | (required) |
 | `LISTEN_ADDR` | server | `127.0.0.1:8080` |
-| `GLOSSARY_URL` | agent | `http://127.0.0.1:8080/mcp` |
+| `GLOSSARY_URL` | agent, follower | `http://127.0.0.1:8080/mcp` |
 | `AGENT_PROVIDER` | agent | `vertex` |
 | `AGENT_MODEL` | agent | `gemini-4-hydrogen` on `vertex`, required on the other providers |
 | `AGENT_PROVIDER_MODEL_ID` | agent | `AGENT_MODEL` |

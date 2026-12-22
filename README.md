@@ -44,7 +44,9 @@ can also serve any set of tools as an MCP server.
   the MCP events extension (`io.modelcontextprotocol/events`, Beta), on a
   session that `mcpclient.Connect` opened. `mcpserver.WithEvents` serves event
   types for clients to poll
-  ([`agents/toolcall/mcpevents`](./agents/toolcall/mcpevents/)).
+  ([`agents/toolcall/mcpevents`](./agents/toolcall/mcpevents/)). A reconciler
+  can follow an event type from a workqueue
+  ([`reconcilers/mcpeventsreconciler`](./reconcilers/mcpeventsreconciler/)).
 
 A remote server chooses its own tool names, listings and results, so the
 client checks each step of a request:
@@ -63,8 +65,8 @@ context in its `_meta`, so the server's spans join the agent's trace:
 </picture>
 
 Start with the [mcp-tools](./examples/mcp-tools/) example: a glossary MCP
-server and an agent that calls it. Its tests run the server and the agent's
-tools in one process, with no credentials and no network:
+server, an agent that calls it, and a reconciler that follows its events. Its
+tests run them in one process, with no credentials and no network:
 
 ```bash
 cd examples
