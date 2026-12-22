@@ -111,6 +111,9 @@ WITH prices AS (
     STRUCT('claude-mythos-5-1',   'Standard', NULL, 1.0e-5, 5.0e-5,  2.5e-7, 1.25e-5),
     STRUCT('claude-mythos-5-2',   'Standard', NULL, 8.0e-6, 4.0e-5,  2.0e-7, 1.0e-5),
     STRUCT('claude-opus-5-5',     'Standard', NULL, 4.0e-6, 2.0e-5,  2.0e-7, 5.0e-6),
+    -- claude-opus-5-6: $4.00 in / $20.00 out / $0.20 cache read / $5.00 5-minute cache write per MTok.
+    -- Read 2026-12-22 from current_model_public_pricing: aws global us-east-1, aws_price_list, valid from 2026-12-01.
+    STRUCT('claude-opus-5-6',     'Standard', NULL, 4.0e-6, 2.0e-5,  2.0e-7, 5.0e-6),
     STRUCT('claude-opus-5',       'Standard', NULL, 5.0e-6, 2.5e-5,  5.0e-7, 6.25e-6),
     STRUCT('claude-opus-4-8',     'Standard', NULL, 5.0e-6, 2.5e-5,  5.0e-7, 6.25e-6),
     STRUCT('claude-opus-4-6',     'Standard', NULL, 5.0e-6, 2.5e-5,  5.0e-7, 6.25e-6),
@@ -246,6 +249,7 @@ matched AS (
       WHEN REGEXP_CONTAINS(LOWER(IFNULL(a.model_for_pricing, '')), r'^(anthropic/)?claude-mythos-5-1(@.*)?$')                     THEN 'claude-mythos-5-1'
       WHEN REGEXP_CONTAINS(LOWER(IFNULL(a.model_for_pricing, '')), r'^(anthropic/)?claude-mythos-5-2(@.*)?$')                     THEN 'claude-mythos-5-2'
       WHEN REGEXP_CONTAINS(LOWER(IFNULL(a.model_for_pricing, '')), r'^(anthropic/)?claude-fable-5(@.*)?$')                        THEN 'claude-fable-5'
+      WHEN REGEXP_CONTAINS(LOWER(IFNULL(a.model_for_pricing, '')), r'^(anthropic/)?claude-opus-5-6(@.*)?$')                       THEN 'claude-opus-5-6'
       WHEN REGEXP_CONTAINS(LOWER(IFNULL(a.model_for_pricing, '')), r'^(anthropic/)?claude-opus-5-5(@.*)?$')                       THEN 'claude-opus-5-5'
       WHEN REGEXP_CONTAINS(LOWER(IFNULL(a.model_for_pricing, '')), r'^(anthropic/)?claude-opus-5(@.*)?$')                         THEN 'claude-opus-5'
       WHEN REGEXP_CONTAINS(LOWER(IFNULL(a.model_for_pricing, '')), r'^(anthropic/)?claude-opus-4-8(@.*)?$')                       THEN 'claude-opus-4-8'
