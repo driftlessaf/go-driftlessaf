@@ -120,6 +120,9 @@ WITH prices AS (
     -- standard price (the scheduled 2026-09-01 increase to $3 / $15 was dropped).
     STRUCT('claude-sonnet-5',     'Standard', NULL, 2.0e-6, 1.0e-5,  2.0e-7, 2.5e-6),
     STRUCT('claude-sonnet-5-5',   'Standard', NULL, 2.0e-6, 1.0e-5,  1.0e-7, 2.5e-6),
+    -- claude-sonnet-5-6: $2.00 in / $10.00 out / $0.10 cache read / $2.50 5-minute cache write per MTok.
+    -- Read 2026-12-22 from current_model_public_pricing: aws global us-east-1, aws_price_list, valid from 2026-12-01.
+    STRUCT('claude-sonnet-5-6',   'Standard', NULL, 2.0e-6, 1.0e-5,  1.0e-7, 2.5e-6),
     -- Sonnet 4.5 has a >200K Large Context tier; Sonnet 4.6 does not.
     STRUCT('claude-sonnet-4-5',   'Standard',      NULL, 3.0e-6, 1.5e-5,  3.0e-7, 3.75e-6),
     STRUCT('claude-sonnet-4-5',   'Large Context', NULL, 6.0e-6, 2.25e-5, 6.0e-7, 7.5e-6),
@@ -251,6 +254,7 @@ matched AS (
       WHEN REGEXP_CONTAINS(LOWER(IFNULL(a.model_for_pricing, '')), r'^(anthropic/)?claude-opus-4-5(-20251101)?(@.*)?$')           THEN 'claude-opus-4-5'
       WHEN REGEXP_CONTAINS(LOWER(IFNULL(a.model_for_pricing, '')), r'^(anthropic/)?claude-sonnet-4-6(@.*)?$')                     THEN 'claude-sonnet-4-6'
       WHEN REGEXP_CONTAINS(LOWER(IFNULL(a.model_for_pricing, '')), r'^(anthropic/)?claude-sonnet-5-5(@.*)?$')                     THEN 'claude-sonnet-5-5'
+      WHEN REGEXP_CONTAINS(LOWER(IFNULL(a.model_for_pricing, '')), r'^(anthropic/)?claude-sonnet-5-6(@.*)?$')                     THEN 'claude-sonnet-5-6'
       WHEN REGEXP_CONTAINS(LOWER(IFNULL(a.model_for_pricing, '')), r'^(anthropic/)?claude-sonnet-5(@.*)?$')                       THEN 'claude-sonnet-5'
       WHEN REGEXP_CONTAINS(LOWER(IFNULL(a.model_for_pricing, '')), r'^(anthropic/)?claude-sonnet-4-5(-20250929)?(@.*)?$')         THEN 'claude-sonnet-4-5'
       WHEN REGEXP_CONTAINS(LOWER(IFNULL(a.model_for_pricing, '')), r'^(anthropic/)?claude-haiku-4-5(-20251001)?(@.*)?$')          THEN 'claude-haiku-4-5'
