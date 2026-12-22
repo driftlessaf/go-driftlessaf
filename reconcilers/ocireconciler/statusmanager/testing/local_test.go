@@ -25,7 +25,10 @@ import (
 	"chainguard.dev/driftlessaf/reconcilers/ocireconciler/statusmanager"
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
+	ct "github.com/google/certificate-transparency-go"
+	cttls "github.com/google/certificate-transparency-go/tls"
 	ctx509 "github.com/google/certificate-transparency-go/x509"
+	"github.com/google/certificate-transparency-go/x509util"
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/registry"
 	"github.com/google/go-containerregistry/pkg/v1/empty"
@@ -244,6 +247,46 @@ func TestLocalRejectsInvalidEvidence(t *testing.T) {
 			t.Fatalf("wrong artifact digest produced state %#v (error %v)", got, err)
 		}
 	})
+}
+
+// TestIssueLeafEmbedsVerifiableSCT checks the SCT that issueLeaf builds with
+// certificate-transparency-go: sigstore-go's verifier accepts it against the
+// trusted CT log, and the CT library parses it back with the log ID,
+// timestamp and signature algorithm it was built with.
+func TestIssueLeafEmbedsVerifiableSCT(t *testing.T) {
+	fs := NewLocal(t)
+	before := time.Now()
+	leaf, err := issueLeaf(&newECDSAKey(t).PublicKey, fs.issuer+"/"+fs.subject, fs.issuer, fs.leafIssuer, fs.leafIssuerKey, fs.ctKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := leaf.CheckSignatureFrom(fs.leafIssuer); err != nil {
+		t.Fatal(err)
+	}
+	if err := verify.VerifySignedCertificateTimestamp([][]*x509.Certificate{{leaf, fs.leafIssuer}}, 1, fs.trusted); err != nil {
+		t.Fatalf("issued SCT does not verify: %v", err)
+	}
+	scts, err := x509util.ParseSCTsFromCertificate(leaf.Raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(scts) != 1 {
+		t.Fatalf("SCTs = %d, want 1", len(scts))
+	}
+	sct := scts[0]
+	logKey, err := x509.MarshalPKIXPublicKey(fs.ctKey.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := sha256.Sum256(logKey); sct.SCTVersion != ct.V1 || sct.LogID.KeyID != want {
+		t.Fatalf("SCT version %v log ID %x, want %v %x", sct.SCTVersion, sct.LogID.KeyID, ct.V1, want)
+	}
+	if ts := time.UnixMilli(int64(sct.Timestamp)); ts.Before(before.Truncate(time.Millisecond)) || ts.After(time.Now()) {
+		t.Fatalf("SCT timestamp %v outside [%v, now]", ts, before)
+	}
+	if alg := sct.Signature.Algorithm; alg.Hash != cttls.SHA256 || alg.Signature != cttls.ECDSA {
+		t.Fatalf("SCT signature algorithm = %v, want SHA256/ECDSA", alg)
+	}
 }
 
 func reissueCertificate(t *testing.T, fs *Local, original *x509.Certificate, corrupt bool) []byte {
