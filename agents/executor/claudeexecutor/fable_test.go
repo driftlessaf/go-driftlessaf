@@ -42,6 +42,10 @@ func TestFableTerminalSubmissionAndHistory(t *testing.T) {
 		{name: "Mythos 5.1 redirect", model: "claude-mythos-5-1", autoOnly: true},
 		{name: "Sonnet 5.5 redirect", model: "claude-sonnet-5-5", autoOnly: true},
 		{name: "Sonnet 5.5 early finalize", model: "claude-sonnet-5-5", finalize: 1, autoOnly: true},
+		{name: "Opus 5.6 redirect", model: "claude-opus-5-6", autoOnly: true},
+		{name: "Opus 5.6 early finalize", model: "claude-opus-5-6", finalize: 1, autoOnly: true},
+		{name: "Sonnet 5.6 redirect", model: "claude-sonnet-5-6", autoOnly: true},
+		{name: "Sonnet 5.6 early finalize", model: "claude-sonnet-5-6", finalize: 1, autoOnly: true},
 		{name: "existing Claude still forces redirect", model: "claude-sonnet-5", finalize: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

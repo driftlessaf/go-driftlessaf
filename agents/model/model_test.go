@@ -41,13 +41,13 @@ func TestResolve(t *testing.T) {
 		AdaptiveThinking: true,
 	}
 	// claudeAutoToolChoice is the adaptive surface for models that also reject
-	// a forced tool_choice: Fable 5.1 and 5.2, Mythos 5.2, Opus 5.5, and
-	// Sonnet 5.5.
+	// a forced tool_choice: Fable 5.1 and 5.2, Mythos 5.2, and the Opus and
+	// Sonnet 5.5 and 5.6 models.
 	claudeAutoToolChoice := claudeAdaptive
 	claudeAutoToolChoice.AutomaticToolChoiceOnly = true
 	// claudeNoToolReasoning is the auto-tool-choice surface for Fable 5.2,
-	// Mythos 5.2 and the 5.5 models, which also leave the injected tool
-	// reasoning parameter out.
+	// Mythos 5.2 and the 5.5 and 5.6 models, which also leave the injected
+	// tool reasoning parameter out.
 	claudeNoToolReasoning := claudeAutoToolChoice
 	claudeNoToolReasoning.OmitToolReasoning = true
 	// Fable 5.2 and Mythos 5.2 share the claude-5-2 prompt profile.
@@ -57,6 +57,9 @@ func TestResolve(t *testing.T) {
 	claudeSonnet55.PromptProfile = model.PromptProfileClaude55
 	claudeOpus55 := claudeSonnet55
 	claudeOpus55.ContextWindow = 1_000_000
+	// Opus 5.6 and Sonnet 5.6 are in no prompt profile.
+	claude56 := claudeNoToolReasoning
+	claude56.ContextWindow = 1_000_000
 	// Mythos 5.1 is Fable 5.1 under another id, with its window listed.
 	claudeMythos51 := claudeAutoToolChoice
 	claudeMythos51.ContextWindow = 1_000_000
@@ -137,10 +140,18 @@ func TestResolve(t *testing.T) {
 		{"anthropic.claude-mythos-5-2", claudeMythos52},
 		{"claude-opus-5-5", claudeOpus55},
 		{"claude-opus-5-5@default", claudeOpus55},
+		{"claude-opus-5-6", claude56},
+		{"claude-opus-5-6@default", claude56},
+		{"anthropic.claude-opus-5-6", claude56},
+		{"claude-opus-5-60", claudeAdaptive},
 		{"claude-opus-5", claudeAdaptive},
 		{"claude-sonnet-5-5", claudeSonnet55},
 		{"claude-sonnet-5-5@default", claudeSonnet55},
 		{"anthropic.claude-sonnet-5-5", claudeSonnet55},
+		{"claude-sonnet-5-6", claude56},
+		{"claude-sonnet-5-6@default", claude56},
+		{"anthropic.claude-sonnet-5-6", claude56},
+		{"claude-sonnet-5-60", claudeAdaptive},
 		{"anthropic.claude-sonnet-5", claudeAdaptive},
 		{"anthropic.claude-sonnet-4-6", claudeAdaptiveBudget},
 		{"meta/llama-3.3-70b-instruct-maas", openAICompat},

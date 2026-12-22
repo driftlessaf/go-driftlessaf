@@ -174,6 +174,8 @@ var automaticToolChoiceOnlyModels = []string{
 	"claude-mythos-5-2",
 	"claude-opus-5-5",
 	"claude-sonnet-5-5",
+	"claude-opus-5-6",
+	"claude-sonnet-5-6",
 }
 
 // contextWindows maps base ids to verified serving context windows. Keys are
@@ -183,6 +185,14 @@ var contextWindows = map[string]int64{
 	"claude-opus-4-8":  1_000_000,
 	"claude-opus-5-5":  1_000_000,
 	"claude-haiku-5-5": 1_000_000,
+	// The default window on every platform, with no beta header. Verified
+	// 2026-12-21 against Vertex AI (global), which rejects a longer prompt with
+	// "prompt is too long: N tokens > 1000000 maximum". For Bedrock, AWS's
+	// model cards document the same window.
+	// See: https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-opus-5-6.html
+	// See: https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-5-6.html
+	"claude-opus-5-6":   1_000_000,
+	"claude-sonnet-5-6": 1_000_000,
 	// The vendor-documented window, which is also the default on every
 	// platform that serves the model. A deployment served a smaller window
 	// passes it through WithInputBudget.
@@ -241,6 +251,8 @@ var omitToolReasoningModels = []string{
 	"claude-opus-5-5",
 	"claude-sonnet-5-5",
 	"claude-haiku-5-5",
+	"claude-opus-5-6",
+	"claude-sonnet-5-6",
 	"claude-fable-5-2",
 	"claude-mythos-5-2",
 }
