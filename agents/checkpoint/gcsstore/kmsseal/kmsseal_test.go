@@ -11,6 +11,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"cloud.google.com/go/kms/apiv1/kmspb"
@@ -19,9 +20,10 @@ import (
 
 const testKEK = "projects/p/locations/l/keyRings/r/cryptoKeys/k"
 
-// fakeKMS is a reversible kmsClient stand-in: Encrypt XORs the plaintext with
+// fakeKMS is a reversible KMSClient stand-in: Encrypt XORs the plaintext with
 // a fixed pad (so Decrypt is its own inverse) and both directions record the
-// full request, so tests can assert what actually goes over the wire.
+// full request, so tests can assert what actually goes over the wire. Like
+// KMS, Decrypt refuses a ciphertext it wrapped under a different AAD.
 type fakeKMS struct {
 	pad         byte
 	failEncrypt error
@@ -30,6 +32,7 @@ type fakeKMS struct {
 	encrypts    []*kmspb.EncryptRequest
 	decrypts    []*kmspb.DecryptRequest
 	lastWrapped []byte
+	aads        map[string]string
 }
 
 func (f *fakeKMS) Encrypt(_ context.Context, req *kmspb.EncryptRequest, _ ...gax.CallOption) (*kmspb.EncryptResponse, error) {
@@ -42,6 +45,10 @@ func (f *fakeKMS) Encrypt(_ context.Context, req *kmspb.EncryptRequest, _ ...gax
 		out[i] = b ^ f.pad
 	}
 	f.lastWrapped = out
+	if f.aads == nil {
+		f.aads = make(map[string]string)
+	}
+	f.aads[string(out)] = string(req.GetAdditionalAuthenticatedData())
 	return &kmspb.EncryptResponse{Ciphertext: out}, nil
 }
 
@@ -50,6 +57,9 @@ func (f *fakeKMS) Decrypt(_ context.Context, req *kmspb.DecryptRequest, _ ...gax
 		return nil, f.failDecrypt
 	}
 	f.decrypts = append(f.decrypts, req)
+	if aad, ok := f.aads[string(req.GetCiphertext())]; ok && aad != string(req.GetAdditionalAuthenticatedData()) {
+		return nil, errors.New("fake KMS: AAD mismatch")
+	}
 	out := make([]byte, len(req.GetCiphertext()))
 	for i, b := range req.GetCiphertext() {
 		out[i] = b ^ f.pad
@@ -57,7 +67,17 @@ func (f *fakeKMS) Decrypt(_ context.Context, req *kmspb.DecryptRequest, _ ...gax
 	return &kmspb.DecryptResponse{Plaintext: out}, nil
 }
 
-func testSealer(f *fakeKMS) *Sealer { return newWithClient(testKEK, f) }
+// testSealer is an unbound Sealer, which NewWithClient builds without error.
+func testSealer(f *fakeKMS) *Sealer { return &Sealer{keyName: testKEK, client: f} }
+
+func mustSealer(t *testing.T, keyName string, client KMSClient, opts ...Option) *Sealer {
+	t.Helper()
+	s, err := NewWithClient(keyName, client, opts...)
+	if err != nil {
+		t.Fatalf("NewWithClient: %v", err)
+	}
+	return s
+}
 
 func TestSealOpenRoundTrip(t *testing.T) {
 	f := &fakeKMS{pad: 0x5a}
@@ -148,9 +168,43 @@ func TestOpenRejectsTamperedBlob(t *testing.T) {
 	}
 }
 
+func TestNonceSizeIsGCMs(t *testing.T) {
+	aead, err := newAEAD(make([]byte, 32))
+	if err != nil {
+		t.Fatalf("newAEAD: %v", err)
+	}
+	if got := aead.NonceSize(); got != nonceSize {
+		t.Errorf("GCM nonce size: got = %d, want = %d", got, nonceSize)
+	}
+}
+
+func TestOpenRejectsWrongLengthNonce(t *testing.T) {
+	f := &fakeKMS{pad: 0x34}
+	s := testSealer(f)
+	sealed, err := s.Seal(t.Context(), []byte("x"))
+	if err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	var b blob
+	if err := json.Unmarshal(sealed, &b); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	b.Nonce = nil
+	short, err := json.Marshal(&b)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if _, err := s.Open(t.Context(), short); err == nil {
+		t.Error("Open(empty nonce): got nil error, want rejection")
+	}
+	if len(f.decrypts) != 0 {
+		t.Errorf("unwraps: got = %d, want 0 (refused before KMS)", len(f.decrypts))
+	}
+}
+
 func TestOpenRejectsForeignKEK(t *testing.T) {
 	f := &fakeKMS{pad: 0x44}
-	sealed, err := newWithClient("projects/p/locations/l/keyRings/r/cryptoKeys/other", f).Seal(t.Context(), []byte("x"))
+	sealed, err := mustSealer(t, "projects/p/locations/l/keyRings/r/cryptoKeys/other", f).Seal(t.Context(), []byte("x"))
 	if err != nil {
 		t.Fatalf("Seal: %v", err)
 	}
@@ -173,7 +227,7 @@ func TestOpenRejectsUnknownVersion(t *testing.T) {
 	if err := json.Unmarshal(sealed, &b); err != nil {
 		t.Fatalf("Unmarshal: %v", err)
 	}
-	b.V = blobVersion + 1
+	b.V = blobVersionBound + 1
 	future, err := json.Marshal(&b)
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)
@@ -237,7 +291,7 @@ func TestOpenRejectsShortDEK(t *testing.T) {
 	}
 	// An unwrap that returns a 16-byte key must fail the AES-256 contract, not
 	// silently select AES-128.
-	s2 := newWithClient(testKEK, &shortDEKClient{fakeKMS: f})
+	s2 := mustSealer(t, testKEK, &shortDEKClient{fakeKMS: f})
 	if _, err := s2.Open(t.Context(), sealed); err == nil {
 		t.Error("Open with a 16-byte unwrapped DEK: got nil error, want the length rejection")
 	}
@@ -253,5 +307,165 @@ func (s *shortDEKClient) Decrypt(context.Context, *kmspb.DecryptRequest, ...gax.
 func TestNewRequiresKeyName(t *testing.T) {
 	if _, _, err := New(t.Context(), ""); err == nil {
 		t.Error("New(empty key): got nil error, want rejection")
+	}
+}
+
+const (
+	intakePurpose = "intake-run"
+	rangePurpose  = "range-enrichment"
+)
+
+func TestPurposeBoundBlobOpensOnlyForItsPurpose(t *testing.T) {
+	for _, tc := range []struct{ name, sealFor, openFor string }{
+		{"range opened as intake", rangePurpose, intakePurpose},
+		{"intake opened as range", intakePurpose, rangePurpose},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeKMS{pad: 0x3c}
+			sealed, err := mustSealer(t, testKEK, f, WithPurpose(tc.sealFor)).Seal(t.Context(), []byte("checkpoint"))
+			if err != nil {
+				t.Fatalf("Seal: %v", err)
+			}
+			other := mustSealer(t, testKEK, f, WithPurpose(tc.openFor))
+			if _, err := other.Open(t.Context(), sealed); err == nil {
+				t.Fatal("Open under another purpose: got nil error, want refusal")
+			}
+			if len(f.decrypts) != 0 {
+				t.Errorf("unwraps: got = %d, want 0 (purpose check precedes KMS)", len(f.decrypts))
+			}
+
+			// Rewriting the recorded purpose passes the field check, but the
+			// unwrap carries the opener's AAD, which KMS refuses.
+			var b blob
+			if err := json.Unmarshal(sealed, &b); err != nil {
+				t.Fatalf("Unmarshal: %v", err)
+			}
+			b.Purpose = tc.openFor
+			relabelled, err := json.Marshal(&b)
+			if err != nil {
+				t.Fatalf("Marshal: %v", err)
+			}
+			if _, err := other.Open(t.Context(), relabelled); err == nil {
+				t.Error("Open of a relabelled blob: got nil error, want the KMS AAD refusal")
+			}
+			if got := string(f.decrypts[0].GetAdditionalAuthenticatedData()); got != purposeAADPrefix+tc.openFor {
+				t.Errorf("Decrypt AAD: got = %q, want = %q", got, purposeAADPrefix+tc.openFor)
+			}
+		})
+	}
+}
+
+func TestPurposeBoundRoundTrip(t *testing.T) {
+	f := &fakeKMS{pad: 0x4d}
+	s := mustSealer(t, testKEK, f, WithPurpose(rangePurpose))
+	sealed, err := s.Seal(t.Context(), []byte("checkpoint"))
+	if err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	var b blob
+	if err := json.Unmarshal(sealed, &b); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	if b.V != blobVersionBound || b.Purpose != rangePurpose {
+		t.Errorf("blob: got = v%d %q, want = v%d %q", b.V, b.Purpose, blobVersionBound, rangePurpose)
+	}
+	got, err := s.Open(t.Context(), sealed)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if string(got) != "checkpoint" {
+		t.Errorf("Open: got = %q, want = %q", got, "checkpoint")
+	}
+	want := purposeAADPrefix + rangePurpose
+	if enc := string(f.encrypts[0].GetAdditionalAuthenticatedData()); enc != want {
+		t.Errorf("Encrypt AAD: got = %q, want = %q", enc, want)
+	}
+	if dec := string(f.decrypts[0].GetAdditionalAuthenticatedData()); dec != want {
+		t.Errorf("Decrypt AAD: got = %q, want = %q", dec, want)
+	}
+}
+
+// Blobs sealed before a binding keep opening once it is on.
+func TestPurposeBoundSealerOpensUnboundBlob(t *testing.T) {
+	f := &fakeKMS{pad: 0x5e}
+	sealed, err := testSealer(f).Seal(t.Context(), []byte("old"))
+	if err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	got, err := mustSealer(t, testKEK, f, WithPurpose(intakePurpose)).Open(t.Context(), sealed)
+	if err != nil {
+		t.Fatalf("Open of a v1 blob under a purpose: %v", err)
+	}
+	if string(got) != "old" {
+		t.Errorf("Open: got = %q, want = %q", got, "old")
+	}
+}
+
+// A sealer with no purpose is what a release from before the binding reads
+// with, so a rollback past WithUnboundSeal must find only blobs it opens.
+func TestUnboundSealWritesWhatAnUnboundSealerOpens(t *testing.T) {
+	f := &fakeKMS{pad: 0x6f}
+	s := mustSealer(t, testKEK, f, WithPurpose(intakePurpose), WithUnboundSeal())
+	sealed, err := s.Seal(t.Context(), []byte("new"))
+	if err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(sealed, &raw); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	if _, ok := raw["purpose"]; ok || raw["v"] != float64(blobVersionUnbound) {
+		t.Errorf("blob fields: got = v%v purpose present %t, want = v%d and no purpose", raw["v"], ok, blobVersionUnbound)
+	}
+	if got := string(f.encrypts[0].GetAdditionalAuthenticatedData()); got != dekWrapAAD {
+		t.Errorf("Encrypt AAD: got = %q, want = %q", got, dekWrapAAD)
+	}
+	if _, err := testSealer(f).Open(t.Context(), sealed); err != nil {
+		t.Errorf("unbound Open of a WithUnboundSeal blob: %v", err)
+	}
+
+	bound, err := mustSealer(t, testKEK, f, WithPurpose(rangePurpose)).Seal(t.Context(), []byte("range"))
+	if err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	if _, err := s.Open(t.Context(), bound); err == nil {
+		t.Error("WithUnboundSeal Open of another purpose's v2 blob: got nil error, want refusal")
+	}
+}
+
+func TestUnboundSealerRefusesBoundBlob(t *testing.T) {
+	f := &fakeKMS{pad: 0x70}
+	sealed, err := mustSealer(t, testKEK, f, WithPurpose(rangePurpose)).Seal(t.Context(), []byte("x"))
+	if err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	_, err = testSealer(f).Open(t.Context(), sealed)
+	if err == nil || !strings.Contains(err.Error(), "this sealer has no purpose") {
+		t.Errorf("unbound Open of a v2 blob: got = %v, want a refusal naming the missing purpose", err)
+	}
+	if len(f.decrypts) != 0 {
+		t.Errorf("unwraps: got = %d, want 0", len(f.decrypts))
+	}
+}
+
+func TestNewWithClientRequiresAClient(t *testing.T) {
+	if _, err := NewWithClient(testKEK, nil); err == nil {
+		t.Error("NewWithClient(nil client): got nil error, want rejection")
+	}
+}
+
+func TestNewRejectsBadPurposeOptions(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opts []Option
+	}{
+		{"empty purpose", []Option{WithPurpose("")}},
+		{"unbound seal without a purpose", []Option{WithUnboundSeal()}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := NewWithClient(testKEK, &fakeKMS{}, tc.opts...); err == nil {
+				t.Error("NewWithClient: got nil error, want rejection")
+			}
+		})
 	}
 }
