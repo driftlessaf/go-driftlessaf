@@ -342,8 +342,6 @@ func TestServerPollErrors(t *testing.T) {
 	}
 }
 
-// TestServerHTTP sends raw requests, because Client always sends the right
-// headers.
 // TestServerSourceDeadline checks that a source gets a deadline that leaves
 // the client time to read the answer.
 func TestServerSourceDeadline(t *testing.T) {
@@ -407,6 +405,8 @@ func TestServerWithoutHTTP(t *testing.T) {
 	}
 }
 
+// TestServerHTTP sends raw requests, because Client always sends the right
+// headers.
 func TestServerHTTP(t *testing.T) {
 	const rightName = "package.published"
 	tests := []struct {

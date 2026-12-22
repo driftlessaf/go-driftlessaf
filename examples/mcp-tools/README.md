@@ -48,6 +48,11 @@ a `term.missing` event. A client that writes definitions can poll for these
 events to learn what to add. `mcpserver.WithEvents` offers the event type
 through the MCP events extension, which is in Beta.
 
+`define` keeps its read-only annotation. A missing term adds an entry to a
+bounded log in memory and leaves the glossary unchanged, so a client can retry
+the call safely. Do not copy the annotation to a tool that changes state its
+callers rely on.
+
 An event type is an `mcpevents.Source` with two functions:
 
 - `Authorize` decides on every poll whether the caller may receive the

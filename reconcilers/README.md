@@ -15,4 +15,5 @@ The following reconciler bots are available:
   * `metareconciler`: GitHub issue-to-PR reconciler with agent iteration and human review.
   * `metapathreconciler`: GitHub path-to-PR reconciler with analysis and diagnostic fixing.
 * `linearreconciler`: A reconciler bot for Linear issue tracking integration.
+* `mcpeventsreconciler`: A reconciler that follows the events of an MCP server by polling it.
 * `ocireconciler`: A reconciler bot for OCI container images.
