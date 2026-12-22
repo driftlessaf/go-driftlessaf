@@ -10,13 +10,17 @@ import (
 	"crypto/rand"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"chainguard.dev/driftlessaf/agents/toolcall/mcpserver"
 	mcptools "chainguard.dev/driftlessaf/examples/mcp-tools"
 	"chainguard.dev/driftlessaf/reconcilers/mcpeventsreconciler"
 	"chainguard.dev/driftlessaf/store/blob"
+	"chainguard.dev/driftlessaf/workqueue"
+	"chainguard.dev/driftlessaf/workqueue/inmem"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/oauth2"
 )
@@ -71,5 +75,48 @@ func TestRunFailsWhenTheSubscriptionEnds(t *testing.T) {
 	err := run(t.Context(), newFollower(t, ts.URL, rand.Text(), blob.NewMem()))
 	if err == nil || !strings.Contains(err.Error(), `subscription "missing-terms" ended`) {
 		t.Errorf("run: got = %v, want an error about the subscription", err)
+	}
+}
+
+func TestNextWake(t *testing.T) {
+	// The queue gives times in whole seconds.
+	now := time.Now().Truncate(time.Second)
+	for _, tc := range []struct {
+		name string
+		// due holds the time from now at which each key is due.
+		due  []time.Duration
+		want time.Duration
+	}{{
+		name: "due later",
+		due:  []time.Duration{40 * time.Second},
+		want: 40 * time.Second,
+	}, {
+		name: "already due",
+		due:  []time.Duration{-time.Minute},
+		want: time.Second,
+	}, {
+		name: "the first of two keys",
+		due:  []time.Duration{50 * time.Second, 20 * time.Second},
+		want: 20 * time.Second,
+	}, {
+		name: "later than the longest requeue",
+		due:  []time.Duration{2 * workqueue.MaximumRequeueFloor},
+		want: workqueue.MaximumRequeueFloor,
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			wq := inmem.NewWorkQueue(len(tc.due))
+			keys := make([]string, 0, len(tc.due))
+			for i, due := range tc.due {
+				key := strconv.Itoa(i)
+				if err := wq.Queue(t.Context(), key, workqueue.Options{NotBefore: now.Add(due)}); err != nil {
+					t.Fatalf("Queue: %v", err)
+				}
+				keys = append(keys, key)
+			}
+			got, err := nextWake(t.Context(), wq, keys, now)
+			if err != nil || got != tc.want {
+				t.Errorf("nextWake: got = %v, %v, want = %v", got, err, tc.want)
+			}
+		})
 	}
 }

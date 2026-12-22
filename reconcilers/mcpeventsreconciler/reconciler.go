@@ -121,9 +121,14 @@ func WithMaxSubscriptions(n int) Option {
 
 // New returns a Reconciler that calls handle with the events of subs.
 //
-// connect opens a session that an [mcpevents.Client] can use, for example with
-// mcpclient.Connect. New does not call it: the first reconcile does. The
-// Reconciler closes the sessions it opens.
+// connect opens a session that an [mcpevents.Client] can use. mcpclient.Connect
+// opens such sessions. A connect that does not use it must register the events
+// methods with [mcpevents.AddMethods] and send the session's HTTP requests
+// through [mcpevents.NewTransport], which sets the headers that polls need and
+// limits the size of a response.
+//
+// New does not call connect: the first reconcile does. The Reconciler closes
+// the sessions it opens.
 func New(connect func(context.Context) (*mcp.ClientSession, error), store Store, handle Handler, subs []Subscription, opts ...Option) (*Reconciler, error) {
 	if connect == nil || store == nil || handle == nil {
 		return nil, errors.New("mcpeventsreconciler: connect, store and handle are required")

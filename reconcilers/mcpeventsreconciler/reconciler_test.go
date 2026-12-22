@@ -214,6 +214,38 @@ func TestFollow(t *testing.T) {
 	diff(t, "polled cursors", []string{"now", "1", "1", "3"}, u.polls)
 }
 
+func TestSubscriptionReachesTheServer(t *testing.T) {
+	u := newUpstream(t)
+	var got mcpevents.PollRequest
+	u.answer = func(req mcpevents.PollRequest) (*mcpevents.Page, error) {
+		got = req
+		return &mcpevents.Page{Cursor: new("0")}, nil
+	}
+	const maxAge = time.Hour
+	args := map[string]any{"package": "curl"}
+	r, err := New(u.connect, blob.NewMem(), (&recorder{}).handle, []Subscription{{
+		Key: "sub", Event: eventName, Arguments: args, MaxAge: maxAge, MaxEvents: 7,
+	}})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+
+	// MaxAge applies once there is a cursor. The server turns it into a time.
+	follow(t, r)
+	earliest := time.Now().Add(-maxAge)
+	follow(t, r)
+	latest := time.Now().Add(-maxAge)
+
+	diff(t, "arguments", args, got.Arguments)
+	if got.Limit != 7 {
+		t.Errorf("limit: got = %d, want = 7", got.Limit)
+	}
+	if got.NotBefore.Before(earliest) || got.NotBefore.After(latest) {
+		t.Errorf("not before: got = %v, want between %v and %v", got.NotBefore, earliest, latest)
+	}
+}
+
 func TestUnknownKeyCompletes(t *testing.T) {
 	u, h := newUpstream(t), &recorder{}
 	r := newReconciler(t, u, blob.NewMem(), h.handle, nil)

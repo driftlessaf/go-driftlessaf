@@ -93,20 +93,31 @@ func run(ctx context.Context, r *mcpeventsreconciler.Reconciler) error {
 		if err != nil {
 			return fmt.Errorf("dispatch: %w", err)
 		}
-		wait := workqueue.MaximumRequeueFloor
-		for _, key := range keys {
-			// The queue in memory drops a dead-lettered key.
-			state, err := wq.Get(ctx, key)
-			if err != nil {
-				return fmt.Errorf("subscription %q ended, the log has the reason: %w", key, err)
-			}
-			wait = min(wait, time.Until(time.Unix(state.GetNotBeforeTime(), 0)))
+		wait, err := nextWake(ctx, wq, keys, time.Now())
+		if err != nil {
+			return err
 		}
 		select {
 		case <-ctx.Done():
 			return nil
-		// The time is in whole seconds, so the key can be due a little later.
-		case <-time.After(max(wait, time.Second)):
+		case <-time.After(wait):
 		}
 	}
+}
+
+// nextWake returns the time from now until the first of keys is due, which is
+// at least a second. It returns an error when a subscription ended.
+func nextWake(ctx context.Context, wq workqueue.Interface, keys []string, now time.Time) (time.Duration, error) {
+	wait := workqueue.MaximumRequeueFloor
+	for _, key := range keys {
+		// The queue in memory drops a dead-lettered key.
+		state, err := wq.Get(ctx, key)
+		if err != nil {
+			return 0, fmt.Errorf("subscription %q ended, the log has the reason: %w", key, err)
+		}
+		wait = min(wait, time.Unix(state.GetNotBeforeTime(), 0).Sub(now))
+	}
+	// The queue gives the time in whole seconds, so a key can be due a little
+	// later than it says.
+	return max(wait, time.Second), nil
 }
