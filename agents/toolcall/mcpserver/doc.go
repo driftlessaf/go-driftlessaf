@@ -39,6 +39,19 @@ SPDX-License-Identifier: Apache-2.0
 // tracer records. Tool call spans the handler starts are children of the
 // server span. The server writes no agent trace or log line per call.
 //
+// # Events
+//
+// [WithEvents] adds event types that clients poll through the MCP events
+// extension. Each is an [mcpevents.Source] with two functions: Authorize,
+// which decides whether the caller may receive the event type, and Poll,
+// which reads the events after a cursor:
+//
+//	server, err := mcpserver.NewServer(ctx, "catalog", provider, cb,
+//		mcpserver.WithEvents(published))
+//
+// Clients can use it over [NewHTTPHandler], which serves the protocol
+// revision that events need.
+//
 // # Streamable HTTP
 //
 // [NewHTTPHandler] serves any *mcp.Server over the Streamable HTTP

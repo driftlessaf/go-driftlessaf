@@ -41,7 +41,9 @@ func AddMethods(c *mcp.Client) error {
 
 // ErrUnknownEventType reports a poll for an event type that the server does
 // not list, or lists with x-mcp-header annotations that break the
-// specification.
+// specification. The list it rests on can be up to 30 seconds old, because
+// polls pause listing after a list that did not help. Before you give up a
+// subscription, call [Client.List], which always asks the server.
 var ErrUnknownEventType = errors.New("mcpevents: the server does not offer this event type")
 
 // ErrListFailed reports a poll that was not sent because the events/list

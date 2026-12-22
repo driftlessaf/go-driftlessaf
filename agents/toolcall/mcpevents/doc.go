@@ -3,8 +3,9 @@ Copyright 2026 Chainguard, Inc.
 SPDX-License-Identifier: Apache-2.0
 */
 
-// Package mcpevents implements the client side of poll delivery in the Model
-// Context Protocol (MCP) events extension, io.modelcontextprotocol/events.
+// Package mcpevents implements poll delivery in the Model Context Protocol
+// (MCP) events extension, io.modelcontextprotocol/events, for clients and
+// servers.
 //
 // The extension lets a server tell a client that something happened
 // upstream. A server lists its event types with events/list. A client then
@@ -82,9 +83,29 @@ SPDX-License-Identifier: Apache-2.0
 // an internal error, a timeout, or an HTTP status such as 429 or 503. Keep
 // the cursor and poll again after a delay that grows with each failure.
 //
+// # Servers
+//
+// A [Source] is one event type to serve. [AddSources] makes an [mcp.Server]
+// answer events/list and events/poll for a set of them; the option
+// mcpserver.WithEvents does that and lists the extension in the server's
+// capabilities. Without sources, a server does not offer the extension.
+//
+// For each poll, the server checks the routing headers and the arguments,
+// then calls the source's Authorize and, if that allows the caller, its
+// Poll. Both share 20 seconds. The server keeps nothing between polls, so any
+// replica can answer the next one: the cursor holds the position.
+//
+// A result holds at most 32 events, with payloads of at most 256 KiB. The
+// server drops an event that is larger, or has no ID or time, sets Truncated
+// and logs a warning. It logs no arguments, cursors or payloads.
+//
 // # Untrusted data
 //
 // Event types and occurrences come from the server. Treat event data the way
 // a tool result is treated before it reaches a model: it may carry prompt
 // injection, malformed values or personal data.
+//
+// To a server, the arguments and the cursor are input from the client. The
+// server checks the arguments against the input schema, and nothing about
+// the cursor.
 package mcpevents

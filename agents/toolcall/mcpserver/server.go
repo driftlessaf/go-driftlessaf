@@ -13,6 +13,7 @@ import (
 
 	"chainguard.dev/driftlessaf/agents/agenttrace"
 	"chainguard.dev/driftlessaf/agents/toolcall"
+	"chainguard.dev/driftlessaf/agents/toolcall/mcpevents"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -22,6 +23,7 @@ type Option func(*config)
 type config struct {
 	version      string
 	instructions string
+	events       []mcpevents.Source
 }
 
 // WithVersion sets the server version reported in MCP initialization.
@@ -35,31 +37,62 @@ func WithInstructions(instructions string) Option {
 	return func(c *config) { c.instructions = instructions }
 }
 
-// NewServer lists provider's tools with cb and serves them.
+// WithEvents also offers the event types of sources, which clients poll
+// through the MCP events extension (see package mcpevents). Without it, the
+// server does not offer the extension. Several WithEvents options add up.
+//
+// Every caller can list the event types, as it can the tools. A source's
+// Authorize decides who may poll it.
+func WithEvents(sources ...mcpevents.Source) Option {
+	return func(c *config) { c.events = append(c.events, sources...) }
+}
+
+// NewServer lists provider's tools with cb and serves them. It returns an
+// error when listing fails or when a source from WithEvents is not valid.
 func NewServer[CB any](ctx context.Context, name string, provider toolcall.ToolProvider[any, CB], cb CB, opts ...Option) (*mcp.Server, error) {
 	tools, err := provider.Tools(ctx, cb)
 	if err != nil {
 		return nil, fmt.Errorf("listing tools: %w", err)
 	}
-	return FromTools(name, tools, opts...), nil
+	return fromTools(name, tools, opts)
 }
 
-// FromTools serves tools.
+// FromTools serves tools. It panics when a source from WithEvents is not
+// valid; NewServer returns that error.
 func FromTools(name string, tools map[string]toolcall.Tool[any], opts ...Option) *mcp.Server {
+	server, err := fromTools(name, tools, opts)
+	if err != nil {
+		panic(err)
+	}
+	return server
+}
+
+func fromTools(name string, tools map[string]toolcall.Tool[any], opts []Option) (*mcp.Server, error) {
 	cfg := config{version: "0.0.1"}
 	for _, opt := range opts {
 		opt(&cfg)
 	}
+	serverOpts := &mcp.ServerOptions{Instructions: cfg.instructions}
+	if len(cfg.events) > 0 {
+		// Setting Capabilities replaces the MCP SDK's default, which is
+		// logging alone. The SDK still adds tools.
+		//nolint:staticcheck // Deprecated, but still the default that events must not change.
+		serverOpts.Capabilities = &mcp.ServerCapabilities{Logging: &mcp.LoggingCapabilities{}}
+		serverOpts.Capabilities.AddExtension(mcpevents.ExtensionID, nil)
+	}
 	server := mcp.NewServer(&mcp.Implementation{
 		Name:    name,
 		Version: cfg.version,
-	}, &mcp.ServerOptions{
-		Instructions: cfg.instructions,
-	})
+	}, serverOpts)
+	if len(cfg.events) > 0 {
+		if err := mcpevents.AddSources(server, cfg.events...); err != nil {
+			return nil, err
+		}
+	}
 	for _, tool := range tools {
 		server.AddTool(mcpTool(tool.Def), mcpHandler(tool))
 	}
-	return server
+	return server, nil
 }
 
 // mcpTool converts a toolcall.Definition to an mcp.Tool.

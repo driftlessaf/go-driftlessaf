@@ -42,7 +42,8 @@ can also serve any set of tools as an MCP server.
   ([`agents/toolcall/mcpserver`](./agents/toolcall/mcpserver/)).
 - **MCP events**: Lists a server's event types and polls one of them, through
   the MCP events extension (`io.modelcontextprotocol/events`, Beta), on a
-  session that `mcpclient.Connect` opened
+  session that `mcpclient.Connect` opened. `mcpserver.WithEvents` serves event
+  types for clients to poll
   ([`agents/toolcall/mcpevents`](./agents/toolcall/mcpevents/)).
 
 A remote server chooses its own tool names, listings and results, so the

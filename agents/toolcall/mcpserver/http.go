@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 
+	"chainguard.dev/driftlessaf/agents/toolcall/mcpevents"
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -135,10 +136,10 @@ func NewHTTPHandler(getServer func(*http.Request) *mcp.Server, opts ...HTTPOptio
 		opt(&cfg)
 	}
 
-	var handler http.Handler = mcp.NewStreamableHTTPHandler(getServer, &mcp.StreamableHTTPOptions{
+	handler := mcpevents.NewHandler(mcp.NewStreamableHTTPHandler(getServer, &mcp.StreamableHTTPOptions{
 		Stateless:                  true,
 		DisableLocalhostProtection: !cfg.localhostProtected(),
-	})
+	}))
 	// Wrap from the inside out, so the first middleware given runs first.
 	for _, mw := range slices.Backward(cfg.middleware) {
 		handler = mw(handler)

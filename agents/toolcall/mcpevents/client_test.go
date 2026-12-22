@@ -600,6 +600,70 @@ func TestPollLimitsListing(t *testing.T) {
 	}
 }
 
+func TestListEndsPause(t *testing.T) {
+	session, rec := serve(t, true, handlers{
+		list: listOf(eventType(t, "package.published", packageSchema)),
+		poll: pollOK,
+	})
+	client := newClient(t, session)
+	now := time.Now()
+	mcpevents.SetNow(client, func() time.Time { return now })
+	poll := func(wantLists int) {
+		t.Helper()
+		if _, err := client.Poll(t.Context(), &mcpevents.PollEventsParams{Name: "package.publishd"}); !errors.Is(err, mcpevents.ErrUnknownEventType) {
+			t.Errorf("Poll: got = %v, want ErrUnknownEventType", err)
+		}
+		if got, _ := countRequests(rec); got != wantLists {
+			t.Errorf("events/list requests: got = %d, want = %d", got, wantLists)
+		}
+	}
+
+	poll(1)
+	poll(1)
+	if _, err := client.List(t.Context()); err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	poll(3)
+}
+
+// TestEndedPollDoesNotPauseListing ends a poll's context while its list
+// runs. That says nothing about the server, so the next poll lists again.
+func TestEndedPollDoesNotPauseListing(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var lists atomic.Int32
+	session, _ := serve(t, true, handlers{
+		list: func(p *mcpevents.ListEventsParams) (*mcpevents.ListEventsResult, error) {
+			if lists.Add(1) == 1 {
+				close(started)
+				<-release
+			}
+			return listOf(eventType(t, "package.published", packageSchema))(p)
+		},
+		poll: pollOK,
+	})
+	// Runs before the server's own cleanup, which waits for the handler.
+	t.Cleanup(func() { close(release) })
+	client := newClient(t, session)
+	params := &mcpevents.PollEventsParams{Name: "package.published"}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ended := make(chan error, 1)
+	go func() {
+		_, err := client.Poll(ctx, params)
+		ended <- err
+	}()
+	<-started
+	cancel()
+	if err := <-ended; !errors.Is(err, context.Canceled) {
+		t.Errorf("Poll with an ended context: got = %v, want context.Canceled", err)
+	}
+	if _, err := client.Poll(t.Context(), params); err != nil {
+		t.Errorf("next Poll: %v", err)
+	}
+}
+
 func TestPollsShareOneList(t *testing.T) {
 	const polls = 20
 	started := make(chan struct{})
@@ -819,6 +883,13 @@ func TestPollTimesOut(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
+	// List with another Client: under the short timeout, a slow list would
+	// fail the poll with ErrListFailed instead.
+	lister := newClient(t, session)
+	if _, err := lister.List(t.Context()); err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	mcpevents.CopyEventTypes(client, lister)
 
 	if _, err := client.Poll(t.Context(), &mcpevents.PollEventsParams{Name: "package.published"}); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("Poll: got = %v, want an error wrapping context.DeadlineExceeded", err)
