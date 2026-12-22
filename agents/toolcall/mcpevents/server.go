@@ -6,6 +6,7 @@ SPDX-License-Identifier: Apache-2.0
 package mcpevents
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,13 +23,18 @@ import (
 )
 
 // Limits on one events/poll result. A full result holds at most 8 MiB of
-// payloads, below the 10 MiB that a [Client] reads. A client that refused a
-// result would ask for the same one again on every poll.
+// payloads. The other limits keep the rest, whose characters can each take 6
+// bytes in JSON, below the 10 MiB that a [Client] reads. A client that
+// refused a result would ask for the same one again on every poll.
 const (
 	// maxPollEvents caps the events in one result.
 	maxPollEvents = 32
 	// maxPayloadBytes caps the JSON of one event's payload.
 	maxPayloadBytes = 256 << 10
+	// maxEventIDBytes caps the ID of one event.
+	maxEventIDBytes = 1 << 10
+	// maxCursorBytes caps the cursor of a result.
+	maxCursorBytes = 16 << 10
 )
 
 const (
@@ -103,7 +109,8 @@ type Page struct {
 	// Events are the events after the request's cursor, oldest first.
 	Events []Event
 	// Cursor is the position after the last event. Leave it nil on every
-	// page of an event type that has no replay.
+	// page of an event type that has no replay. A cursor over 16 KiB fails
+	// the poll.
 	Cursor *string
 	// Truncated reports that events after the request's cursor were skipped.
 	Truncated bool
@@ -118,7 +125,8 @@ type Page struct {
 // Event is one occurrence in a [Page].
 type Event struct {
 	// ID identifies the upstream event, so that a client can drop a
-	// duplicate. Use the upstream's own identifier when it has one.
+	// duplicate. Use the upstream's own identifier when it has one. It has
+	// at most 1 KiB.
 	ID string
 	// Time is when the event occurred.
 	Time time.Time
@@ -314,6 +322,10 @@ func (s *source) answer(ctx context.Context, params *PollEventsParams, args map[
 	if page == nil {
 		return nil, s.internal(ctx, "polling a source failed", errors.New("the source returned no page"))
 	}
+	// Dropping it would restart the subscription from now, without a gap.
+	if page.Cursor != nil && len(*page.Cursor) > maxCursorBytes {
+		return nil, s.internal(ctx, "polling a source failed", fmt.Errorf("the source returned a cursor of %d bytes, more than %d", len(*page.Cursor), maxCursorBytes))
+	}
 	return s.result(ctx, req, page), nil
 }
 
@@ -355,7 +367,7 @@ func (s *source) result(ctx context.Context, req PollRequest, page *Page) *PollE
 		}
 		o, err := s.occurrence(e)
 		if err != nil {
-			clog.WarnContext(ctx, "mcpevents: dropping an event", "event", s.Type.Name, "id", e.ID, "error", err)
+			clog.WarnContext(ctx, "mcpevents: dropping an event", "event", s.Type.Name, "id", e.ID[:min(len(e.ID), maxEventIDBytes)], "error", err)
 			res.Truncated = true
 			continue
 		}
@@ -368,6 +380,9 @@ func (s *source) result(ctx context.Context, req PollRequest, page *Page) *PollE
 func (s *source) occurrence(e Event) (*Occurrence, error) {
 	if e.ID == "" {
 		return nil, errors.New("the event has no ID")
+	}
+	if len(e.ID) > maxEventIDBytes {
+		return nil, fmt.Errorf("the ID has %d bytes, more than %d", len(e.ID), maxEventIDBytes)
 	}
 	if e.Time.IsZero() {
 		return nil, errors.New("the event has no time")
@@ -390,10 +405,7 @@ func (s *source) occurrence(e Event) (*Occurrence, error) {
 // nextPollMs returns the wait d in milliseconds, rounded up, with the
 // default for zero and the floor that clients apply.
 func nextPollMs(d time.Duration) int64 {
-	if d == 0 {
-		d = defaultNextPoll
-	}
-	d = max(d, DefaultPollFloor)
+	d = max(cmp.Or(d, defaultNextPoll), DefaultPollFloor)
 	ms := d.Milliseconds()
 	if d%time.Millisecond != 0 {
 		ms++

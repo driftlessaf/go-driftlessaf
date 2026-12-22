@@ -226,6 +226,7 @@ func TestServerPollResult(t *testing.T) {
 			event("too large", strings.Repeat("a", 256<<10)),
 			event("not JSON", make(chan int)),
 			event("", 1),
+			event(strings.Repeat("i", 1<<10+1), 1),
 			{ID: "no time", Data: 1},
 			event("good", 2),
 		}, Cursor: &next},
@@ -255,14 +256,14 @@ func TestServerPollResult(t *testing.T) {
 }
 
 // TestServerFullResultFitsClient checks that the server's limits stay below
-// the client's cap, also when JSON escaping makes the payload larger.
+// the client's cap, also when JSON escaping makes each field larger.
 func TestServerFullResultFitsClient(t *testing.T) {
-	from, next := "42", "43"
 	// Each '<' takes 6 bytes in JSON, and the quotes take 2.
+	from, next := "42", strings.Repeat("<", 16<<10)
 	data := strings.Repeat("<", (256<<10-2)/6)
 	events := make([]mcpevents.Event, 0, 32)
 	for i := range 32 {
-		events = append(events, mcpevents.Event{ID: fmt.Sprint(i), Time: eventTime, Data: data})
+		events = append(events, mcpevents.Event{ID: fmt.Sprintf("%s%02d", strings.Repeat("<", 1<<10-2), i), Time: eventTime, Data: data})
 	}
 	client := connectSources(t, publishedSource(answer(&mcpevents.Page{Events: events, Cursor: &next})))
 
@@ -297,6 +298,11 @@ func TestServerPollErrors(t *testing.T) {
 	}, {
 		name:      "source that fails",
 		poll:      secret,
+		want:      &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: "internal error"},
+		wantPolls: 1,
+	}, {
+		name:      "source with a cursor that is too long",
+		page:      &mcpevents.Page{Cursor: new(strings.Repeat("c", 16<<10+1))},
 		want:      &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: "internal error"},
 		wantPolls: 1,
 	}, {
@@ -338,6 +344,69 @@ func TestServerPollErrors(t *testing.T) {
 
 // TestServerHTTP sends raw requests, because Client always sends the right
 // headers.
+// TestServerSourceDeadline checks that a source gets a deadline that leaves
+// the client time to read the answer.
+func TestServerSourceDeadline(t *testing.T) {
+	deadlines := make(chan time.Time, 2)
+	record := func(ctx context.Context) {
+		deadline, _ := ctx.Deadline()
+		deadlines <- deadline
+	}
+	source := publishedSource(func(ctx context.Context, _ mcpevents.PollRequest) (*mcpevents.Page, error) {
+		record(ctx)
+		return &mcpevents.Page{}, nil
+	})
+	source.Authorize = func(ctx context.Context, _ map[string]any) error {
+		record(ctx)
+		return nil
+	}
+	client := connectSources(t, source)
+	start := time.Now()
+	if _, err := client.Poll(t.Context(), &mcpevents.PollEventsParams{Name: "package.published"}); err != nil {
+		t.Fatalf("Poll: %v", err)
+	}
+	authorize, poll := <-deadlines, <-deadlines
+	if authorize.IsZero() || !authorize.Equal(poll) {
+		t.Errorf("deadlines: got = %v for Authorize and %v for Poll, want the same one", authorize, poll)
+	}
+	if latest := time.Now().Add(20 * time.Second); authorize.Before(start.Add(20*time.Second)) || authorize.After(latest) {
+		t.Errorf("deadline: got = %v after the start, want = 20s", authorize.Sub(start))
+	}
+}
+
+// TestServerWithoutHTTP polls over a transport that has no headers to check.
+func TestServerWithoutHTTP(t *testing.T) {
+	source := publishedSource(func(_ context.Context, req mcpevents.PollRequest) (*mcpevents.Page, error) {
+		if got := req.Arguments["package"]; got != "curl" {
+			t.Errorf("package: got = %v, want = curl", got)
+		}
+		return &mcpevents.Page{Cursor: new("1")}, nil
+	})
+	server := mcpserver.FromTools("catalog", nil, mcpserver.WithEvents(source))
+	serverT, clientT := mcp.NewInMemoryTransports()
+	ss, err := server.Connect(t.Context(), serverT, nil)
+	if err != nil {
+		t.Fatalf("server.Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = ss.Close() })
+	c := mcp.NewClient(&mcp.Implementation{Name: "client", Version: "0"}, nil)
+	if err := mcpevents.AddMethods(c); err != nil {
+		t.Fatalf("AddMethods: %v", err)
+	}
+	cs, err := c.Connect(t.Context(), clientT, nil)
+	if err != nil {
+		t.Fatalf("client.Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	got, err := newClient(t, cs).Poll(t.Context(), &mcpevents.PollEventsParams{Name: "package.published", Arguments: map[string]any{"package": "curl"}})
+	if err != nil {
+		t.Fatalf("Poll: %v", err)
+	}
+	if got.Cursor == nil || *got.Cursor != "1" {
+		t.Errorf("cursor: got = %v, want = 1", got.Cursor)
+	}
+}
+
 func TestServerHTTP(t *testing.T) {
 	const rightName = "package.published"
 	tests := []struct {

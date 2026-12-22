@@ -10,6 +10,7 @@ question with the glossary's definitions.
 | File | Part |
 | --- | --- |
 | [`server.go`](./server.go) | The server: two read-only tools, `list_terms` and `define`, served over the Streamable HTTP transport by `mcpserver.NewHTTPHandler`. `mcpserver.WithTokenVerifier` admits only requests with a valid Bearer token. |
+| [`events.go`](./events.go) | The server's event type, `term.missing`, which clients poll through the MCP events extension. |
 | [`agent.go`](./agent.go) | The agent: a `metaagent` agent whose tools come from `mcpclient.NewProvider`. |
 | [`backend.go`](./backend.go) | The model backend: `NewTarget` declares one route for the chosen provider and model, and returns the `metaagent.Target` that `NewAgentWithTarget` runs the agent on. |
 | [`cmd/server`](./cmd/server/main.go) | Runs the server. |
@@ -22,7 +23,11 @@ question with the glossary's definitions.
 `mcpserver.FromTools`, and serves it with `mcpserver.NewHTTPHandler`:
 
 ```go
-server := mcpserver.FromTools("glossary", serverTools(), mcpserver.WithVersion("1.0.0"))
+missing := newMissingTerms()
+server := mcpserver.FromTools("glossary", serverTools(missing),
+    mcpserver.WithVersion("1.0.0"),
+    mcpserver.WithEvents(missing.source()),
+)
 handler := mcpserver.NewHTTPHandler(
     func(*http.Request) *mcp.Server { return server },
     mcpserver.WithTokenVerifier(verifier, nil),
@@ -35,6 +40,48 @@ self-contained. In production, use a verifier that checks a signed token's
 issuer, audience and expiry. If the tokens come from an OAuth authorization
 server, set `auth.RequireBearerTokenOptions.ResourceMetadataURL`, so that
 clients can discover that server from the 401.
+
+## The event type
+
+When a caller asks `define` for a term the glossary lacks, the server records
+a `term.missing` event. A client that writes definitions can poll for these
+events to learn what to add. `mcpserver.WithEvents` offers the event type
+through the MCP events extension, which is in Beta.
+
+An event type is an `mcpevents.Source` with two functions:
+
+- `Authorize` decides on every poll whether the caller may receive the
+  events. The example allows every caller that has the token.
+- `Poll` returns the events after a cursor. The cursor holds the client's
+  whole position, so the server keeps no state for each client.
+
+A client polls on a session from `mcpclient.Connect`:
+
+```go
+session, err := mcpclient.Connect(ctx, "glossary", serverConfig, authenticator)
+// ...
+client, err := mcpevents.NewClient(session)
+// ...
+params := &mcpevents.PollEventsParams{Name: "term.missing"}
+for {
+    result, err := client.Poll(ctx, params)
+    // Stop or back off on an error: see the mcpevents package documentation.
+    for _, event := range result.Events {
+        // event.Data is {"term": "..."}. Skip an event.EventID seen before.
+    }
+    params.Cursor = result.Cursor
+    // Wait for result.Wait(0) before the next poll.
+}
+```
+
+The first poll has no cursor. It returns no events, and the cursor from which
+later polls continue. The example keeps the last 100 events in memory. A
+client that was away for longer, or since before a restart, gets `Truncated`
+set to true and the events that are left. Replicas would need a log that they
+share.
+
+A caller of `define` wrote the term in the event. Treat it as untrusted input
+before you give it to a model.
 
 ## The agent
 

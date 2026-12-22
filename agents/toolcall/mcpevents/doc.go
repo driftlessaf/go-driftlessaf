@@ -95,9 +95,10 @@ SPDX-License-Identifier: Apache-2.0
 // Poll. Both share 20 seconds. The server keeps nothing between polls, so any
 // replica can answer the next one: the cursor holds the position.
 //
-// A result holds at most 32 events, with payloads of at most 256 KiB. The
-// server drops an event that is larger, or has no ID or time, sets Truncated
-// and logs a warning. It logs no arguments, cursors or payloads.
+// A result holds at most 32 events, with payloads of at most 256 KiB and IDs
+// of at most 1 KiB. The server drops an event that is larger, or has no ID or
+// time, sets Truncated and logs a warning. A cursor over 16 KiB fails the poll.
+// The server logs no arguments, cursors or payloads.
 //
 // # Untrusted data
 //

@@ -156,7 +156,7 @@ func TestAgentWithWrongTokenGetsNoTools(t *testing.T) {
 
 func TestAgentRegistersOnlyAllowlistedTools(t *testing.T) {
 	token := rand.Text()
-	tools := serverTools()
+	tools := serverTools(newMissingTerms())
 	tools["delete_term"] = toolcall.Tool[any]{
 		Def: toolcall.Definition{Name: "delete_term", Description: "Delete a term from the glossary."},
 		Handler: func(context.Context, toolcall.ToolCall, *agenttrace.Trace[any], *any) map[string]any {
@@ -171,7 +171,7 @@ func TestAgentRegistersOnlyAllowlistedTools(t *testing.T) {
 }
 
 func TestCheckTools(t *testing.T) {
-	onlyListTerms := serverTools()
+	onlyListTerms := serverTools(newMissingTerms())
 	delete(onlyListTerms, "define")
 
 	tests := []struct {
@@ -181,10 +181,10 @@ func TestCheckTools(t *testing.T) {
 		wantMissing []string
 	}{{
 		name:  "server offers both tools",
-		tools: serverTools(),
+		tools: serverTools(newMissingTerms()),
 	}, {
 		name:        "server refuses the token",
-		tools:       serverTools(),
+		tools:       serverTools(newMissingTerms()),
 		wrongToken:  true,
 		wantMissing: []string{"list_terms", "define"},
 	}, {
@@ -225,7 +225,7 @@ func TestCheckTools(t *testing.T) {
 func TestCheckToolsClosesItsSession(t *testing.T) {
 	// The glossary server is stateless, so it never sees a session close. A
 	// stateful server learns of it from the client's DELETE request.
-	server := mcpserver.FromTools(serverName, serverTools())
+	server := mcpserver.FromTools(serverName, serverTools(newMissingTerms()))
 	stateful := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, nil)
 	deleted := make(chan struct{}, 1)
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

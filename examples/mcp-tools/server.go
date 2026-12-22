@@ -34,7 +34,8 @@ var glossary = map[string]string{
 }
 
 // serverTools returns the tools the server exposes: list_terms and define.
-func serverTools() map[string]toolcall.Tool[any] {
+// define reports each term it cannot find to missing.
+func serverTools(missing *missingTerms) map[string]toolcall.Tool[any] {
 	readOnly := &toolcall.ToolAnnotations{ReadOnly: true, Idempotent: true, OpenWorld: new(false)}
 	return map[string]toolcall.Tool[any]{
 		"list_terms": {
@@ -61,8 +62,10 @@ func serverTools() map[string]toolcall.Tool[any] {
 				if errResp != nil {
 					return errResp
 				}
-				definition, ok := glossary[strings.ToLower(strings.TrimSpace(term))]
+				key := strings.ToLower(strings.TrimSpace(term))
+				definition, ok := glossary[key]
 				if !ok {
+					missing.add(key)
 					return map[string]any{"error": fmt.Sprintf("the glossary does not define %q; list_terms lists the terms it defines", term)}
 				}
 				return map[string]any{"term": term, "definition": definition}
@@ -72,10 +75,15 @@ func serverTools() map[string]toolcall.Tool[any] {
 }
 
 // NewHandler serves the glossary's tools over the MCP Streamable HTTP
-// transport. A request must carry a Bearer token that verifier accepts; any
-// other request gets a 401 before it reaches a tool.
+// transport, and the term.missing event type to clients that poll for events.
+// A request must carry a Bearer token that verifier accepts; any other
+// request gets a 401 before it reaches a tool or an event type.
 func NewHandler(verifier auth.TokenVerifier) http.Handler {
-	server := mcpserver.FromTools(serverName, serverTools(), mcpserver.WithVersion("1.0.0"))
+	missing := newMissingTerms()
+	server := mcpserver.FromTools(serverName, serverTools(missing),
+		mcpserver.WithVersion("1.0.0"),
+		mcpserver.WithEvents(missing.source()),
+	)
 	return mcpserver.NewHTTPHandler(
 		func(*http.Request) *mcp.Server { return server },
 		mcpserver.WithTokenVerifier(verifier, nil),

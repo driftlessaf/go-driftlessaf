@@ -39,6 +39,18 @@ SPDX-License-Identifier: Apache-2.0
 // tracer records. Tool call spans the handler starts are children of the
 // server span. The server writes no agent trace or log line per call.
 //
+// Each events/poll gets a server span with a parent chosen in the same way,
+// named "events/poll <event>". A source's Authorize and Poll run under it. It
+// carries mcp.method.name, driftlessaf.mcp.event.name, the number of events
+// returned (driftlessaf.mcp.events.returned) and whether the result reports
+// a gap (driftlessaf.mcp.events.truncated). A failed poll adds error.type
+// and rpc.status_code with the JSON-RPC error code, and an error status. A
+// poll for an event type the server does not offer leaves the name out. The
+// span holds no arguments, cursors, payloads or error texts.
+//
+// Every subscriber polls at each interval, most often for no events, so set
+// a sampler on the tracer provider of a server with many subscribers.
+//
 // # Events
 //
 // [WithEvents] adds event types that clients poll through the MCP events

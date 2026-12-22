@@ -88,6 +88,11 @@ func fromTools(name string, tools map[string]toolcall.Tool[any], opts []Option) 
 		if err := mcpevents.AddSources(server, cfg.events...); err != nil {
 			return nil, err
 		}
+		names := make(map[string]struct{}, len(cfg.events))
+		for _, source := range cfg.events {
+			names[source.Type.Name] = struct{}{}
+		}
+		server.AddReceivingMiddleware(tracePolls(names))
 	}
 	for _, tool := range tools {
 		server.AddTool(mcpTool(tool.Def), mcpHandler(tool))

@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -27,6 +28,7 @@ import (
 	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	oteltrace "go.opentelemetry.io/otel/trace"
 )
 
 // seen is one HTTP request the test server received: its Mcp-Method and
@@ -312,6 +314,56 @@ func TestPoll(t *testing.T) {
 			}
 			if diff := cmp.Diff(want, rec.eventsRequests(), compareSeen); diff != "" {
 				t.Errorf("events requests (-want, +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestPollSendsTraceContext(t *testing.T) {
+	const (
+		spanParent   = "00-0102030405060708090a0b0c0d0e0f10-0102030405060708-01"
+		callerParent = "00-100f0e0d0c0b0a090807060504030201-0807060504030201-01"
+	)
+	spanCtx := oteltrace.NewSpanContext(oteltrace.SpanContextConfig{
+		TraceID:    oteltrace.TraceID{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16},
+		SpanID:     oteltrace.SpanID{1, 2, 3, 4, 5, 6, 7, 8},
+		TraceFlags: oteltrace.FlagsSampled,
+	})
+	tests := []struct {
+		name string
+		span oteltrace.SpanContext
+		meta mcp.Meta
+		// want is the request's traceparent, or nil for none.
+		want any
+	}{
+		{name: "span in the context", span: spanCtx, meta: mcp.Meta{"example.com/key": "value"}, want: spanParent},
+		{name: "no span"},
+		{name: "traceparent from the caller", span: spanCtx, meta: mcp.Meta{"traceparent": callerParent}, want: callerParent},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var got mcp.Meta
+			session, _ := serve(t, true, handlers{
+				list: listOf(eventType(t, "package.published", packageSchema)),
+				poll: func(p *mcpevents.PollEventsParams) (*mcpevents.PollEventsResult, error) {
+					got = p.Meta
+					return &mcpevents.PollEventsResult{}, nil
+				},
+			})
+			params := &mcpevents.PollEventsParams{Name: "package.published"}
+			params.Meta = maps.Clone(tc.meta)
+			ctx := oteltrace.ContextWithSpanContext(t.Context(), tc.span)
+			if _, err := newClient(t, session).Poll(ctx, params); err != nil {
+				t.Fatalf("Poll: %v", err)
+			}
+			if got["traceparent"] != tc.want {
+				t.Errorf("traceparent: got = %v, want = %v", got["traceparent"], tc.want)
+			}
+			if want := tc.meta["example.com/key"]; got["example.com/key"] != want {
+				t.Errorf("caller's _meta entry: got = %v, want = %v", got["example.com/key"], want)
+			}
+			if diff := cmp.Diff(tc.meta, params.Meta); diff != "" {
+				t.Errorf("caller's params after Poll (-want, +got):\n%s", diff)
 			}
 		})
 	}

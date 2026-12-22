@@ -11,6 +11,10 @@ SPDX-License-Identifier: Apache-2.0
 // requests that carry a Bearer token its verifier accepts.
 // [StaticTokenVerifier] is a stand-in verifier that accepts one shared token.
 //
+// The server also offers one event type, term.missing, through the MCP events
+// extension. A client polls for it with [mcpevents] to learn which terms
+// callers looked up in vain.
+//
 // The agent, [NewAgentWithTarget], answers a [Question] with those tools, on
 // the provider and model of the target that [NewTarget] builds from a
 // [BackendConfig]: Vertex AI, the Anthropic API, Amazon Bedrock or the OpenAI

@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/chainguard-dev/clog"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.opentelemetry.io/otel/propagation"
 )
 
 // minProtocolVersion is the first protocol revision that defines the events
@@ -208,6 +210,10 @@ func (c *Client) List(ctx context.Context) ([]*EventType, error) {
 // or does not help, polls send no other for 30 seconds; calling List does. A
 // poll whose list fails returns an error wrapping [ErrListFailed].
 //
+// Poll sends the W3C trace context of the span in ctx in the request's _meta,
+// unless params.Meta already has a traceparent, so that the server's spans
+// can join the caller's trace. It never sends baggage.
+//
 // It drops null entries from the result's Events. A JSON-RPC error from the
 // server is returned as the MCP SDK reports it, so its code can be read with
 // errors.AsType.
@@ -332,7 +338,7 @@ func (c *Client) poll(ctx context.Context, params *PollEventsParams, bindings []
 		return nil, fmt.Errorf("%s %q: %w", MethodPoll, params.Name, err)
 	}
 	ctx = withRouting(ctx, routing{method: MethodPoll, name: params.Name, params: headers})
-	res, err := call[*PollEventsParams, *PollEventsResult](ctx, c, MethodPoll, params)
+	res, err := call[*PollEventsParams, *PollEventsResult](ctx, c, MethodPoll, withTraceContext(ctx, params))
 	if err != nil {
 		return nil, err
 	}
@@ -341,6 +347,26 @@ func (c *Client) poll(ctx context.Context, params *PollEventsParams, bindings []
 	}
 	res.Events = slices.DeleteFunc(res.Events, func(o *Occurrence) bool { return o == nil })
 	return res, nil
+}
+
+// withTraceContext returns a copy of params whose _meta carries the W3C trace
+// context of ctx's span. It returns params itself when ctx has no valid span
+// or when _meta already has a trace context. It leaves out baggage, whatever
+// propagators the process registered: the server may belong to someone else.
+func withTraceContext(ctx context.Context, params *PollEventsParams) *PollEventsParams {
+	carrier := propagation.MapCarrier{}
+	propagation.TraceContext{}.Inject(ctx, carrier)
+	if _, ok := params.Meta["traceparent"]; ok || len(carrier) == 0 {
+		return params
+	}
+	meta := make(mcp.Meta, len(params.Meta)+len(carrier))
+	maps.Copy(meta, params.Meta)
+	for k, v := range carrier {
+		meta[k] = v
+	}
+	traced := *params
+	traced.Meta = meta
+	return &traced
 }
 
 // params is the constraint that mcp.CallCustomMethod puts on a method's
