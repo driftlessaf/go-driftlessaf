@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1052,6 +1053,9 @@ func TestDeadletterPinsGenerations(t *testing.T) {
 		f := &fakeGCS{}
 		f.handler = func(call gcsCall) (int, string) {
 			switch {
+			case call.method == http.MethodGet && strings.Contains(call.path, "/o/"+queuedPrefix+key):
+				// No copy was queued during the attempt.
+				return http.StatusNotFound, errorJSON(http.StatusNotFound)
 			case call.method == http.MethodPost && strings.Contains(call.path, "/rewriteTo/"):
 				return http.StatusOK, rewriteJSON(deadLetterPrefix+key, rand.Int64N(1<<40)+1)
 			case call.method == http.MethodDelete:
@@ -1085,7 +1089,10 @@ func TestDeadletterPinsGenerations(t *testing.T) {
 		key := fmt.Sprintf("test-%d", rand.Int64())
 		f := &fakeGCS{}
 		f.handler = func(call gcsCall) (int, string) {
-			if call.method == http.MethodPost && strings.Contains(call.path, "/rewriteTo/") {
+			switch {
+			case call.method == http.MethodGet && strings.Contains(call.path, "/o/"+queuedPrefix+key):
+				return http.StatusNotFound, errorJSON(http.StatusNotFound)
+			case call.method == http.MethodPost && strings.Contains(call.path, "/rewriteTo/"):
 				return http.StatusNotFound, errorJSON(http.StatusNotFound)
 			}
 			return http.StatusInternalServerError, errorJSON(http.StatusInternalServerError)
@@ -1103,8 +1110,11 @@ func TestDeadletterPinsGenerations(t *testing.T) {
 	// Once the copy has landed the move is reported as a success even when the
 	// conditioned delete finds the object replaced (412) or already gone (404,
 	// as when the client's idempotent retry re-issues a delete that succeeded).
+	// Nothing was absorbed, either because no copy was queued or because the
+	// queued delete found a newer copy (412), so nothing is restored.
 	for _, test := range []struct {
 		name         string
+		queuedDelete int // queued delete answer; no copy is queued when unset
 		deleteStatus int
 	}{{
 		name:         "reports success when replaced after copy",
@@ -1112,14 +1122,30 @@ func TestDeadletterPinsGenerations(t *testing.T) {
 	}, {
 		name:         "reports success when delete finds the object gone",
 		deleteStatus: http.StatusNotFound,
+	}, {
+		name:         "restores nothing when replaced after a newer copy survived",
+		queuedDelete: http.StatusPreconditionFailed,
+		deleteStatus: http.StatusPreconditionFailed,
+	}, {
+		name:         "restores nothing when gone after a newer copy survived",
+		queuedDelete: http.StatusPreconditionFailed,
+		deleteStatus: http.StatusNotFound,
 	}} {
 		t.Run(test.name, func(t *testing.T) {
 			key := fmt.Sprintf("test-%d", rand.Int64())
 			f := &fakeGCS{}
 			f.handler = func(call gcsCall) (int, string) {
 				switch {
+				case call.method == http.MethodGet && strings.Contains(call.path, "/o/"+queuedPrefix+key):
+					if test.queuedDelete == 0 {
+						// No copy was queued during the attempt.
+						return http.StatusNotFound, errorJSON(http.StatusNotFound)
+					}
+					return http.StatusOK, objectJSON(queuedPrefix+key, rand.Int64N(1<<40)+1, 1)
 				case call.method == http.MethodPost && strings.Contains(call.path, "/rewriteTo/"):
 					return http.StatusOK, rewriteJSON(deadLetterPrefix+key, rand.Int64N(1<<40)+1)
+				case call.method == http.MethodDelete && strings.Contains(call.path, "/o/"+queuedPrefix+key):
+					return test.queuedDelete, errorJSON(test.queuedDelete)
 				case call.method == http.MethodDelete:
 					return test.deleteStatus, errorJSON(test.deleteStatus)
 				}
@@ -1127,8 +1153,244 @@ func TestDeadletterPinsGenerations(t *testing.T) {
 			}
 			oip := newTestKey(t, newTestClient(t, f), key, rand.Int64N(1<<40)+1, 1)
 
-			if err := oip.Deadletter(t.Context()); err != nil {
-				t.Fatalf("Deadletter() = %v, want nil (the dead-letter entry already landed)", err)
+			if err := oip.DeadletterWithOptions(t.Context(), workqueue.DeadletterOptions{AbsorbQueued: true}); err != nil {
+				t.Fatalf("DeadletterWithOptions() = %v, want nil (the dead-letter entry already landed)", err)
+			}
+			if _, ok := findCall(f.recorded(), http.MethodDelete, "/o/"+queuedPrefix+key); ok != (test.queuedDelete != 0) {
+				t.Errorf("queued delete issued: got = %t, want = %t", ok, test.queuedDelete != 0)
+			}
+			if _, ok := findCall(f.recorded(), http.MethodPost, "/upload/"); ok {
+				t.Error("restore of the queued copy: got = one, want = none (nothing was absorbed)")
+			}
+		})
+	}
+}
+
+// TestDeadletterAbsorbsQueuedCopy verifies that a dead-letter with
+// AbsorbQueued deletes a copy of the key queued during the attempt, pinned to
+// the generation it read before the dead-letter copy, and does so before
+// releasing the in-progress object, which is what keeps another dispatcher
+// from claiming the copy first. A copy that is already gone, or replaced by a
+// newer generation, is left alone. When the copy can't be deleted, or can't
+// be read, the in-progress object stays, so a later sweep retries the move. A
+// plain Deadletter neither reads nor deletes the copy.
+func TestDeadletterAbsorbsQueuedCopy(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		plain        bool // plain Deadletter, without AbsorbQueued
+		queuedAbsent bool
+		getStatus    int
+		queuedStatus int
+		wantErr      bool
+		wantRewrite  bool
+		wantDeletes  []string
+	}{
+		{name: "deletes the copy, then the in-progress object", queuedStatus: http.StatusNoContent, wantRewrite: true, wantDeletes: []string{"queued", "in-progress"}},
+		{name: "leaves a newer copy that replaced the one read", queuedStatus: http.StatusPreconditionFailed, wantRewrite: true, wantDeletes: []string{"queued", "in-progress"}},
+		{name: "goes on when the copy vanished after the read", queuedStatus: http.StatusNotFound, wantRewrite: true, wantDeletes: []string{"queued", "in-progress"}},
+		{name: "keeps the in-progress object when the copy survives", queuedStatus: http.StatusForbidden, wantErr: true, wantRewrite: true, wantDeletes: []string{"queued"}},
+		{name: "skips the delete when no copy was queued", queuedAbsent: true, wantRewrite: true, wantDeletes: []string{"in-progress"}},
+		{name: "moves nothing when the copy can't be read", getStatus: http.StatusForbidden, wantErr: true},
+		{name: "plain dead-letter leaves the copy", plain: true, wantRewrite: true, wantDeletes: []string{"in-progress"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			key := fmt.Sprintf("test-%d", rand.Int64())
+			queuedGen := rand.Int64N(1<<40) + 1
+			f := &fakeGCS{}
+			f.handler = func(call gcsCall) (int, string) {
+				switch {
+				case call.method == http.MethodGet && strings.Contains(call.path, "/o/"+queuedPrefix+key):
+					if test.getStatus != 0 {
+						return test.getStatus, errorJSON(test.getStatus)
+					}
+					if test.queuedAbsent {
+						return http.StatusNotFound, errorJSON(http.StatusNotFound)
+					}
+					return http.StatusOK, objectJSON(queuedPrefix+key, queuedGen, 1)
+				case call.method == http.MethodPost && strings.Contains(call.path, "/rewriteTo/"):
+					return http.StatusOK, rewriteJSON(deadLetterPrefix+key, rand.Int64N(1<<40)+1)
+				case call.method == http.MethodDelete && strings.Contains(call.path, "/o/"+queuedPrefix+key):
+					if test.queuedStatus == http.StatusNoContent {
+						return http.StatusNoContent, ""
+					}
+					return test.queuedStatus, errorJSON(test.queuedStatus)
+				case call.method == http.MethodDelete && strings.Contains(call.path, "/o/"+inProgressPrefix+key):
+					return http.StatusNoContent, ""
+				}
+				return http.StatusInternalServerError, errorJSON(http.StatusInternalServerError)
+			}
+			oip := newTestKey(t, newTestClient(t, f), key, rand.Int64N(1<<40)+1, 1)
+
+			var err error
+			if test.plain {
+				err = oip.Deadletter(t.Context())
+			} else {
+				err = oip.DeadletterWithOptions(t.Context(), workqueue.DeadletterOptions{AbsorbQueued: true})
+			}
+			if gotErr := err != nil; gotErr != test.wantErr {
+				t.Fatalf("Deadletter(plain=%t) = %v, want error = %t", test.plain, err, test.wantErr)
+			}
+			if _, got := findCall(f.recorded(), http.MethodGet, "/o/"+queuedPrefix+key); got == test.plain {
+				t.Errorf("queued copy read: got = %t, want = %t", got, !test.plain)
+			}
+
+			var order []string
+			for _, call := range f.recorded() {
+				if call.method != http.MethodDelete {
+					continue
+				}
+				switch {
+				case strings.Contains(call.path, "/o/"+queuedPrefix+key):
+					order = append(order, "queued")
+					if got, want := call.query.Get("ifGenerationMatch"), strconv.FormatInt(queuedGen, 10); got != want {
+						t.Errorf("queued delete ifGenerationMatch: got = %q, want = %q", got, want)
+					}
+				case strings.Contains(call.path, "/o/"+inProgressPrefix+key):
+					order = append(order, "in-progress")
+				}
+			}
+			if !slices.Equal(order, test.wantDeletes) {
+				t.Errorf("deletes: got = %v, want = %v", order, test.wantDeletes)
+			}
+			if _, got := findCall(f.recorded(), http.MethodPost, "/rewriteTo/"); got != test.wantRewrite {
+				t.Errorf("dead-letter rewrite issued: got = %t, want = %t", got, test.wantRewrite)
+			}
+		})
+	}
+}
+
+// uploadMetadata returns the custom metadata of a multipart upload, read from
+// the JSON object resource that is the request's first part.
+func uploadMetadata(t *testing.T, call gcsCall) map[string]string {
+	t.Helper()
+	for line := range strings.SplitSeq(call.body, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "{") {
+			continue
+		}
+		var obj struct {
+			Metadata map[string]string `json:"metadata"`
+		}
+		if err := json.Unmarshal([]byte(line), &obj); err != nil {
+			t.Fatalf("upload resource %q: %v", line, err)
+		}
+		return obj.Metadata
+	}
+	t.Fatalf("upload body has no object resource: %q", call.body)
+	return nil
+}
+
+// TestDeadletterRestoresAbsorbedCopy verifies that when Deadletter absorbs a
+// queued copy and then finds a live owner holding the in-progress object, it
+// puts the copy back, since that owner's Complete removes the dead-letter
+// entry and the copy would otherwise be the producer's only lost event. A
+// copy a producer queued again in the meantime already carries the event.
+// The in-progress object may also be gone because the delete already landed,
+// so the restored copy carries the attempt count, keeping a dead-lettered key
+// from starting a new retry budget.
+func TestDeadletterRestoresAbsorbedCopy(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		requeued      bool // a producer queues the key again before restore
+		deleteStatus  int  // in-progress delete answer; 412 when unset
+		restoreStatus int  // scripted failure for the re-create, if any
+		wantErr       bool
+	}{
+		{name: "re-creates the absorbed copy"},
+		{name: "re-creates the absorbed copy when the delete already landed", deleteStatus: http.StatusNotFound},
+		{name: "accepts a copy a producer queued again", requeued: true},
+		{name: "reports a re-create that failed", restoreStatus: http.StatusInternalServerError, wantErr: true},
+		{name: "reports a re-create that was refused", restoreStatus: http.StatusForbidden, wantErr: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			key := fmt.Sprintf("test-%d", rand.Int64())
+			gen, metagen := rand.Int64N(1<<40)+1, rand.Int64N(100)+1
+			queuedGen := rand.Int64N(1<<40) + 1
+			priority := strconv.Itoa(rand.IntN(1000))
+			queuedName := queuedPrefix + key
+
+			// The handler keeps whether the queued copy exists so that the
+			// re-create is answered as GCS would: ifGenerationMatch=0 on an
+			// object that exists fails its precondition.
+			var mu sync.Mutex
+			queuedExists := true
+			f := &fakeGCS{}
+			f.handler = func(call gcsCall) (int, string) {
+				mu.Lock()
+				defer mu.Unlock()
+				switch {
+				case call.method == http.MethodGet && strings.Contains(call.path, "/o/"+queuedName):
+					return http.StatusOK, fmt.Sprintf(`{"kind":"storage#object","bucket":"test-bucket","name":%q,"generation":"%d","metageneration":"1","metadata":{%q:%q}}`,
+						queuedName, queuedGen, priorityMetadataKey, priority)
+				case call.method == http.MethodGet && strings.Contains(call.path, "/o/"+inProgressPrefix+key):
+					// Freshness re-read: the lease is still the one observed.
+					return http.StatusOK, objectJSON(inProgressPrefix+key, gen, metagen)
+				case call.method == http.MethodPost && strings.Contains(call.path, "/rewriteTo/"):
+					return http.StatusOK, rewriteJSON(deadLetterPrefix+key, rand.Int64N(1<<40)+1)
+				case call.method == http.MethodDelete && strings.Contains(call.path, "/o/"+queuedName):
+					if !queuedExists {
+						return http.StatusNotFound, errorJSON(http.StatusNotFound)
+					}
+					queuedExists = false
+					return http.StatusNoContent, ""
+				case call.method == http.MethodDelete && strings.Contains(call.path, "/o/"+inProgressPrefix+key):
+					// The live owner's refresh moved the metageneration,
+					// or, for 404, an earlier try of this delete landed.
+					if test.requeued {
+						queuedExists = true
+					}
+					status := http.StatusPreconditionFailed
+					if test.deleteStatus != 0 {
+						status = test.deleteStatus
+					}
+					return status, errorJSON(status)
+				case call.method == http.MethodPost && strings.HasPrefix(call.path, "/upload/") && call.query.Get("name") == queuedName:
+					if test.restoreStatus != 0 {
+						return test.restoreStatus, errorJSON(test.restoreStatus)
+					}
+					if call.query.Get("ifGenerationMatch") == "0" && queuedExists {
+						return http.StatusPreconditionFailed, errorJSON(http.StatusPreconditionFailed)
+					}
+					queuedExists = true
+					return http.StatusOK, objectJSON(queuedName, rand.Int64N(1<<40)+1, 1)
+				}
+				return http.StatusInternalServerError, errorJSON(http.StatusInternalServerError)
+			}
+			oip := newObservedKey(newTestClient(t, f), key, gen, metagen)
+			attempts := strconv.Itoa(rand.IntN(1000) + 2)
+			oip.attrs.Metadata[attemptsMetadataKey] = attempts
+
+			err := oip.DeadletterWithOptions(t.Context(), workqueue.DeadletterOptions{AbsorbQueued: true})
+			if gotErr := err != nil; gotErr != test.wantErr {
+				t.Fatalf("DeadletterWithOptions() = %v, want error = %t", err, test.wantErr)
+			}
+
+			var upload gcsCall
+			var found bool
+			for _, call := range f.recorded() {
+				if call.method == http.MethodPost && strings.HasPrefix(call.path, "/upload/") {
+					upload, found = call, true
+				}
+			}
+			if !found {
+				t.Fatal("no re-create of the queued copy was issued")
+			}
+			if got := upload.query.Get("name"); got != queuedName {
+				t.Errorf("re-create name: got = %q, want = %q", got, queuedName)
+			}
+			if got := upload.query.Get("ifGenerationMatch"); got != "0" {
+				t.Errorf("re-create ifGenerationMatch: got = %q, want = %q (DoesNotExist)", got, "0")
+			}
+			want := map[string]string{priorityMetadataKey: priority, attemptsMetadataKey: attempts}
+			if diff := cmp.Diff(want, uploadMetadata(t, upload)); diff != "" {
+				t.Errorf("re-create metadata: (-want, +got) = %s", diff)
+			}
+			if !test.wantErr {
+				mu.Lock()
+				defer mu.Unlock()
+				if !queuedExists {
+					t.Error("queued copy: got = absent, want = present")
+				}
 			}
 		})
 	}
@@ -1145,6 +1407,9 @@ func TestObservedDeadletterCountsExpiredLease(t *testing.T) {
 	f := &fakeGCS{}
 	f.handler = func(call gcsCall) (int, string) {
 		switch {
+		case call.method == http.MethodGet && strings.Contains(call.path, "/o/"+queuedPrefix+key):
+			// No copy was queued during the attempt.
+			return http.StatusNotFound, errorJSON(http.StatusNotFound)
 		case call.method == http.MethodGet && strings.Contains(call.path, "/o/"+inProgressPrefix+key):
 			return http.StatusOK, objectJSON(inProgressPrefix+key, gen, metagen)
 		case call.method == http.MethodPost && strings.Contains(call.path, "/rewriteTo/"):
@@ -1170,6 +1435,42 @@ func TestObservedDeadletterCountsExpiredLease(t *testing.T) {
 	}
 }
 
+// TestObservedFlooredRequeueCountsExpiredLease verifies that an orphan the
+// sweep requeues with NotBeforeFloor, which goes straight to
+// RequeueWithOptions, increments mExpiredLeases once, so counting it only in
+// Requeue would hide a floored key's lease expiries.
+func TestObservedFlooredRequeueCountsExpiredLease(t *testing.T) {
+	key := fmt.Sprintf("test-%d", rand.Int64())
+	gen, metagen := rand.Int64N(1<<40)+1, rand.Int64N(100)+1
+
+	f := &fakeGCS{}
+	f.handler = func(call gcsCall) (int, string) {
+		switch {
+		case call.method == http.MethodGet && strings.Contains(call.path, "/o/"+inProgressPrefix+key):
+			return http.StatusOK, objectJSON(inProgressPrefix+key, gen, metagen)
+		case call.method == http.MethodPost && strings.Contains(call.path, "/rewriteTo/"):
+			return http.StatusOK, rewriteJSON(queuedPrefix+key, rand.Int64N(1<<40)+1)
+		case call.method == http.MethodDelete:
+			return http.StatusNoContent, ""
+		}
+		return http.StatusInternalServerError, errorJSON(http.StatusInternalServerError)
+	}
+	// newObservedKey carries no lease expiration, which IsOrphaned reports as
+	// orphaned.
+	oip := newObservedKey(newTestClient(t, f), key, gen, metagen)
+	if !oip.IsOrphaned() {
+		t.Fatal("IsOrphaned() = false, want true for a key without a lease expiration")
+	}
+
+	before := testutil.ToFloat64(mExpiredLeases.With(oip.baseLabels()))
+	if err := oip.RequeueWithOptions(t.Context(), workqueue.Options{NotBeforeFloor: true}); err != nil {
+		t.Fatalf("RequeueWithOptions() = %v, want nil", err)
+	}
+	if got := testutil.ToFloat64(mExpiredLeases.With(oip.baseLabels())); got != before+1 {
+		t.Errorf("expired leases: got = %v, want = %v", got, before+1)
+	}
+}
+
 // TestObservedDeadletterPinsCopySourceMetageneration verifies that an observed
 // key's Deadletter pins the copy source to the metageneration the freshness
 // re-read returned, so a lease refresh landing between the re-read and the copy
@@ -1187,6 +1488,9 @@ func TestObservedDeadletterPinsCopySourceMetageneration(t *testing.T) {
 	f := &fakeGCS{}
 	f.handler = func(call gcsCall) (int, string) {
 		switch {
+		case call.method == http.MethodGet && strings.Contains(call.path, "/o/"+queuedPrefix+key):
+			// No copy was queued during the attempt.
+			return http.StatusNotFound, errorJSON(http.StatusNotFound)
 		case call.method == http.MethodGet && strings.Contains(call.path, "/o/"+inProgressPrefix+key):
 			// Freshness re-read: the lease is still the one observed.
 			return http.StatusOK, objectJSON(inProgressPrefix+key, gen, metagen)
@@ -1556,7 +1860,8 @@ func rewriteMetadata(t *testing.T, call gcsCall) map[string]string {
 }
 
 // copyAndDeleteHandler responds to the rewrite and delete calls Start,
-// Requeue, and Deadletter make.
+// Requeue, and Deadletter make, and to Deadletter's read of the queued copy,
+// which it reports absent.
 func copyAndDeleteHandler(dst string, gen int64) func(call gcsCall) (int, string) {
 	return func(call gcsCall) (int, string) {
 		switch call.method {
@@ -1564,6 +1869,11 @@ func copyAndDeleteHandler(dst string, gen int64) func(call gcsCall) (int, string
 			return 200, rewriteJSON(dst, gen)
 		case "DELETE":
 			return 200, ""
+		case "GET":
+			if strings.Contains(call.path, "/o/"+queuedPrefix) {
+				return 404, errorJSON(404)
+			}
+			return 500, errorJSON(500)
 		default:
 			return 500, errorJSON(500)
 		}

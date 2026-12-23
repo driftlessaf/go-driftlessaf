@@ -315,15 +315,28 @@ func (o *inProgressKey) GetAttempts() int {
 }
 
 // Deadletter implements workqueue.OwnedInProgressKey.
-func (o *inProgressKey) Deadletter(_ context.Context) error {
+func (o *inProgressKey) Deadletter(ctx context.Context) error {
+	return o.DeadletterWithOptions(ctx, workqueue.DeadletterOptions{})
+}
+
+var _ workqueue.OptionsDeadletterer = (*inProgressKey)(nil)
+
+// DeadletterWithOptions implements workqueue.OptionsDeadletterer.
+func (o *inProgressKey) DeadletterWithOptions(_ context.Context, opts workqueue.DeadletterOptions) error {
 	if o.ownerCancel != nil {
 		o.ownerCancel()
 	}
 
-	// For in-memory implementation, we simply remove the task without requeueing it
+	// For in-memory implementation, we simply remove the task without
+	// requeueing it. With AbsorbQueued, a copy queued during this attempt
+	// goes with it: its claim would start a fresh retry budget for a key
+	// that just spent one.
 	o.wq.rw.Lock()
 	defer o.wq.rw.Unlock()
 	delete(o.wq.wip, o.key)
+	if opts.AbsorbQueued {
+		delete(o.wq.queue, o.key)
+	}
 	return nil
 }
 

@@ -106,6 +106,12 @@ func Handle(ctx context.Context, wq workqueue.Interface, concurrency, batchSize 
 // HandleAsync initiates a single iteration of the dispatcher, possibly invoking
 // the callback for several different keys.  It returns a future that can be
 // used to block on the result.
+//
+// A key dead-lettered because its attempts reached maxRetry, by the callback
+// or the orphan sweep, takes with it a copy a producer queued during that
+// attempt (see workqueue.DeadletterOptions.AbsorbQueued), so the event is
+// dropped. A key dead-lettered by a DeadLetterError keeps that copy, which
+// runs as a fresh key.
 func HandleAsync(ctx context.Context, wq workqueue.Interface, concurrency, batchSize int, f Callback, maxRetry int, opts ...Option) Future {
 	future, _, _ := handleAsync(ctx, wq, concurrency, batchSize, f, maxRetry, opts...)
 	return future
@@ -183,7 +189,7 @@ func handleAsync(ctx context.Context, wq workqueue.Interface, concurrency, batch
 			if b, ok := x.(budgetedOrphan); ok && maxRetry > 0 {
 				if attempts := b.GetAttempts(); attempts >= maxRetry {
 					clog.InfoContextf(ctx, "Orphaned key %q has exhausted its retry budget (%d/%d), dead-lettering instead of requeueing", x.Name(), attempts, maxRetry)
-					if err := b.Deadletter(sweepCtx); err != nil {
+					if err := workqueue.DeadletterWithOptions(sweepCtx, b, workqueue.DeadletterOptions{AbsorbQueued: true}); err != nil {
 						if errors.Is(err, workqueue.ErrDeadletterSkipped) {
 							// The lease changed since the listing or the object is
 							// gone: the key is not ours to retire, so nothing to
@@ -202,6 +208,14 @@ func handleAsync(ctx context.Context, wq workqueue.Interface, concurrency, batch
 					})
 					return nil
 				}
+			}
+			// A floored key keeps its floor through the sweep, so its
+			// attempt count carries over to a copy a producer queued
+			// during the claim. Without it, that copy's claim starts at
+			// attempt 1, and a key that keeps killing its pod is claimed
+			// without limit.
+			if cfg.backoffFloor != nil && cfg.backoffFloor(x.Name()) {
+				return x.RequeueWithOptions(sweepCtx, workqueue.Options{NotBeforeFloor: true})
 			}
 			return x.Requeue(sweepCtx)
 		})
@@ -397,7 +411,7 @@ func handleAsync(ctx context.Context, wq workqueue.Interface, concurrency, batch
 					clog.InfoContextf(ctx, "Key %q has reached max retry limit (%d/%d), failing permanently",
 						oip.Name(), attempts, maxRetry)
 
-					if err := oip.Deadletter(cleanupCtx); err != nil {
+					if err := workqueue.DeadletterWithOptions(cleanupCtx, oip, workqueue.DeadletterOptions{AbsorbQueued: true}); err != nil {
 						if errors.Is(err, workqueue.ErrDeadletterSkipped) {
 							// Another attempt already moved the key; there is no
 							// dead-letter of ours to report.

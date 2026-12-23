@@ -40,8 +40,11 @@ type mockKey struct {
 	requeue  int
 	dead     int
 	// deadErr is what Deadletter returns after counting the call.
-	deadErr  error
-	complete int
+	deadErr error
+	// deadAbsorb counts the dead-letters, also counted in dead, that asked
+	// to absorb a copy queued during the attempt.
+	deadAbsorb int
+	complete   int
 	// bareRequeue counts calls to Requeue (no options). requeueOpts counts
 	// calls to RequeueWithOptions and captures the last options passed, so a
 	// test can assert which requeue path the dispatcher took.
@@ -107,6 +110,16 @@ func (m *mockInProgressKey) Deadletter(context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.dead++
+	return m.deadErr
+}
+
+func (m *mockInProgressKey) DeadletterWithOptions(_ context.Context, opts workqueue.DeadletterOptions) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.dead++
+	if opts.AbsorbQueued {
+		m.deadAbsorb++
+	}
 	return m.deadErr
 }
 
@@ -486,6 +499,54 @@ func TestHandleAsync_CallbackFails_DeadletterOnMaxRetry(t *testing.T) {
 	}
 	if next.dead != 1 {
 		t.Errorf("Deadletter calls: got = %d, want = 1", next.dead)
+	}
+}
+
+// TestHandleAsync_DeadletterAbsorbsOnlyOnSpentBudget pins which dead-letters
+// absorb a copy queued during the attempt: those whose retry budget is spent,
+// from the callback or the orphan sweep, absorb it, while a DeadLetterError
+// with budget left keeps it, since that event may carry the fix.
+func TestHandleAsync_DeadletterAbsorbsOnlyOnSpentBudget(t *testing.T) {
+	const maxRetry = 3
+	for _, tc := range []struct {
+		name       string
+		key        *mockKey
+		orphan     bool
+		err        error
+		wantAbsorb int
+	}{{
+		name:       "max retry",
+		key:        &mockKey{name: "k", attempts: maxRetry},
+		err:        errors.New("fail"),
+		wantAbsorb: 1,
+	}, {
+		name:       "orphan over budget",
+		key:        &mockKey{name: "k", attempts: maxRetry, orphaned: true},
+		orphan:     true,
+		wantAbsorb: 1,
+	}, {
+		name:       "dead-letter error",
+		key:        &mockKey{name: "k", attempts: 1},
+		err:        workqueue.DeadLetterError(errors.New("permanent refusal"), "permanent"),
+		wantAbsorb: 0,
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := &mockQueue{}
+			if tc.orphan {
+				q.wip = []workqueue.ObservedInProgressKey{&mockInProgressKey{mockKey: tc.key}}
+			} else {
+				q.next = []workqueue.QueuedKey{tc.key}
+			}
+			future := HandleAsync(t.Context(), q, 1, 0, func(context.Context, string, workqueue.Options) error {
+				return tc.err
+			}, maxRetry)
+			if err := future(); err != nil {
+				t.Fatalf("HandleAsync() = %v, want nil", err)
+			}
+			if tc.key.dead != 1 || tc.key.deadAbsorb != tc.wantAbsorb {
+				t.Errorf("dead, absorbing: got = %d, %d, want = 1, %d", tc.key.dead, tc.key.deadAbsorb, tc.wantAbsorb)
+			}
+		})
 	}
 }
 
@@ -2191,6 +2252,31 @@ func TestHandleAsync_BackoffFloor(t *testing.T) {
 			got := next.lastReqOpts
 			if got.NotBeforeFloor != selected || got.BackoffDelay < time.Minute || got.Delay != 0 {
 				t.Errorf("HandleAsync(schedule, selected=%t) requeued with %+v, expected floor=%t, backoff >= 1m and no attempt-resetting delay", selected, got, selected)
+			}
+		})
+	}
+}
+
+// TestHandleAsync_OrphanRequeueKeepsBackoffFloor pins the orphan sweep to the
+// backoff floor: a floored key's orphan is requeued with NotBeforeFloor, so
+// its attempt count carries over to a copy a producer queued during the
+// claim. A key the floor does not select is requeued as before.
+func TestHandleAsync_OrphanRequeueKeepsBackoffFloor(t *testing.T) {
+	for _, selected := range []bool{false, true} {
+		t.Run(fmt.Sprint(selected), func(t *testing.T) {
+			orphan := &mockKey{name: "orphan", orphaned: true, attempts: 2}
+			q := &mockQueue{wip: []workqueue.ObservedInProgressKey{&mockInProgressKey{mockKey: orphan}}}
+			future := HandleAsync(t.Context(), q, 1, 0, func(context.Context, string, workqueue.Options) error {
+				return nil
+			}, 5, WithBackoffFloor(func(key string) bool { return selected && key == "orphan" }))
+			if err := future(); err != nil {
+				t.Fatalf("HandleAsync(orphan, selected=%t) returned %v, expected nil", selected, err)
+			}
+			if orphan.requeue != 1 {
+				t.Fatalf("HandleAsync(orphan, selected=%t) requeues=%d, expected 1", selected, orphan.requeue)
+			}
+			if got := orphan.lastReqOpts.NotBeforeFloor; got != selected {
+				t.Errorf("HandleAsync(orphan, selected=%t) requeued with floor=%t, expected %t", selected, got, selected)
 			}
 		})
 	}

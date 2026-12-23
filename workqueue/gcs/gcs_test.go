@@ -313,6 +313,9 @@ func TestEnumeratedObservedKeyDeadletterPreservesPreconditions(t *testing.T) {
 		case call.method == http.MethodGet && strings.HasSuffix(call.path, "/b/test-bucket/o"):
 			return http.StatusOK, fmt.Sprintf(`{"items":[{"name":%q,"generation":%q,"metageneration":%q,"timeCreated":%q,"metadata":{"lease-expiration":%q,"attempts":"268"}}]}`,
 				inProgressPrefix+key, strconv.FormatInt(gen, 10), strconv.FormatInt(metagen, 10), time.Now().Add(-2*time.Hour).UTC().Format(time.RFC3339), expired)
+		case call.method == http.MethodGet && strings.Contains(call.path, "/o/"+queuedPrefix+key):
+			// No copy was queued during the attempt.
+			return http.StatusNotFound, errorJSON(http.StatusNotFound)
 		case call.method == http.MethodGet && strings.Contains(call.path, "/o/"+inProgressPrefix+key):
 			return http.StatusOK, objectJSON(inProgressPrefix+key, gen, metagen)
 		case call.method == http.MethodPost && strings.Contains(call.path, "/rewriteTo/"):

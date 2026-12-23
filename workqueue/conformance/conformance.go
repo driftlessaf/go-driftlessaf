@@ -1458,4 +1458,59 @@ func TestMaxRetry(t *testing.T, ctor func(int) workqueue.Interface) {
 		time.Sleep(2 * workqueue.BackoffPeriod)
 		_, _ = checkQueue(t, wq, ExpectedState{})
 	})
+
+	ct.scenario("dead-lettering absorbs a copy queued during the final attempt", func(ctx context.Context, t *testing.T, wq workqueue.Interface) {
+		if err := wq.Queue(ctx, "foo", workqueue.Options{}); err != nil {
+			t.Fatalf("Queue failed: %v", err)
+		}
+		_, qd := checkQueue(t, wq, ExpectedState{
+			Queued: []string{"foo"},
+		})
+		owned, err := qd[0].Start(ctx)
+		if err != nil {
+			t.Fatalf("Start failed: %v", err)
+		}
+		// OptionsDeadletterer is optional, and without it
+		// DeadletterWithOptions falls back to a plain Deadletter that
+		// keeps the queued copy.
+		if _, ok := owned.(workqueue.OptionsDeadletterer); !ok {
+			t.Skip("queue does not implement workqueue.OptionsDeadletterer")
+		}
+
+		// A producer enqueues the key while its last attempt runs. If the
+		// copy outlived the dead-letter, its next claim would start a fresh
+		// retry budget.
+		if err := wq.Queue(ctx, "foo", workqueue.Options{}); err != nil {
+			t.Fatalf("Queue during the final attempt failed: %v", err)
+		}
+		if err := workqueue.DeadletterWithOptions(ctx, owned, workqueue.DeadletterOptions{AbsorbQueued: true}); err != nil {
+			t.Fatalf("DeadletterWithOptions failed: %v", err)
+		}
+		_, _ = checkQueue(t, wq, ExpectedState{})
+	})
+
+	ct.scenario("a plain dead-letter keeps a copy queued during the attempt", func(ctx context.Context, t *testing.T, wq workqueue.Interface) {
+		if err := wq.Queue(ctx, "foo", workqueue.Options{}); err != nil {
+			t.Fatalf("Queue failed: %v", err)
+		}
+		_, qd := checkQueue(t, wq, ExpectedState{
+			Queued: []string{"foo"},
+		})
+		owned, err := qd[0].Start(ctx)
+		if err != nil {
+			t.Fatalf("Start failed: %v", err)
+		}
+
+		// A permanent error dead-letters a key with budget left. An event
+		// queued during that attempt may carry the fix, so it must run.
+		if err := wq.Queue(ctx, "foo", workqueue.Options{}); err != nil {
+			t.Fatalf("Queue during the attempt failed: %v", err)
+		}
+		if err := owned.Deadletter(ctx); err != nil {
+			t.Fatalf("Deadletter failed: %v", err)
+		}
+		_, _ = checkQueue(t, wq, ExpectedState{
+			Queued: []string{"foo"},
+		})
+	})
 }

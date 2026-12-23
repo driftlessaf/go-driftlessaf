@@ -190,6 +190,10 @@ type OwnedInProgressKey interface {
 	// wrapping ErrDeadletterSkipped when the key is no longer under the lease
 	// this handle holds or observed (replaced or removed before the copy), so
 	// nothing was moved; this covers owned and observed keys alike.
+	//
+	// Deadletter leaves a copy of the key queued during this attempt in
+	// place, so that event still runs. To drop it as well, use
+	// DeadletterWithOptions with AbsorbQueued.
 	Deadletter(context.Context) error
 
 	// GetAttempts returns the current attempt count for the key.
@@ -197,6 +201,38 @@ type OwnedInProgressKey interface {
 
 	// Context is the context of the process heartbeating the key.
 	Context() context.Context
+}
+
+// DeadletterOptions configures DeadletterWithOptions.
+type DeadletterOptions struct {
+	// AbsorbQueued also removes a copy of the key that a producer queued
+	// while this attempt ran, so an event enqueued during the attempt is
+	// dropped rather than run. Set it only when the key is dead-lettered
+	// because its retry budget is spent: left behind, that copy carries no
+	// attempts, and its claim would start a fresh budget. A copy queued
+	// after the dead-letter is untouched either way.
+	AbsorbQueued bool
+}
+
+// OptionsDeadletterer is implemented by in-progress keys that can
+// dead-letter with DeadletterOptions. It is separate from
+// OwnedInProgressKey so existing implementations and wrappers keep
+// compiling; use DeadletterWithOptions to call it.
+type OptionsDeadletterer interface {
+	// DeadletterWithOptions is Deadletter configured by opts.
+	DeadletterWithOptions(context.Context, DeadletterOptions) error
+}
+
+// DeadletterWithOptions dead-letters k with opts when k implements
+// OptionsDeadletterer, and falls back to k.Deadletter otherwise, which
+// leaves a copy queued during the attempt in place.
+func DeadletterWithOptions(ctx context.Context, k interface {
+	Deadletter(context.Context) error
+}, opts DeadletterOptions) error {
+	if d, ok := k.(OptionsDeadletterer); ok {
+		return d.DeadletterWithOptions(ctx, opts)
+	}
+	return k.Deadletter(ctx)
 }
 
 // DeadLetteredKey is a key that has been moved to the dead-letter queue

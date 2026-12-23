@@ -850,16 +850,17 @@ func (o *inProgressKey) stopHeartbeat() {
 
 // Requeue implements workqueue.InProgressKey.
 func (o *inProgressKey) Requeue(ctx context.Context) error {
-	// Check if this key is orphaned (lease expired) before requeueing
-	if o.IsOrphaned() {
-		mExpiredLeases.With(o.baseLabels()).Add(1)
-	}
 	// Use RequeueWithOptions with an empty options struct to get default behavior
 	return o.RequeueWithOptions(ctx, workqueue.Options{})
 }
 
 // RequeueWithOptions implements workqueue.InProgressKey.
 func (o *inProgressKey) RequeueWithOptions(ctx context.Context, opts workqueue.Options) error {
+	// The orphan sweep requeues floored keys with options, so count an
+	// expired lease here rather than only in Requeue.
+	if o.IsOrphaned() {
+		mExpiredLeases.With(o.baseLabels()).Add(1)
+	}
 	o.stopHeartbeat()
 
 	conds, skip, err := o.deleteConditions(ctx, "RequeueWithOptions", "requeue")
@@ -1127,6 +1128,13 @@ func (o *inProgressKey) Complete(ctx context.Context) error {
 
 // Deadletter implements workqueue.OwnedInProgressKey.
 func (o *inProgressKey) Deadletter(ctx context.Context) error {
+	return o.DeadletterWithOptions(ctx, workqueue.DeadletterOptions{})
+}
+
+var _ workqueue.OptionsDeadletterer = (*inProgressKey)(nil)
+
+// DeadletterWithOptions implements workqueue.OptionsDeadletterer.
+func (o *inProgressKey) DeadletterWithOptions(ctx context.Context, opts workqueue.DeadletterOptions) error {
 	o.stopHeartbeat()
 
 	// An orphan retired here counts as an expired lease exactly like one
@@ -1154,6 +1162,23 @@ func (o *inProgressKey) Deadletter(ctx context.Context) error {
 	deadLetterKey := o.deadLetterKey()
 
 	clog.InfoContextf(ctx, "Moving key %q to dead letter queue as %q", key, deadLetterKey)
+
+	// Read the queued copy's generation before the dead-letter copy, so the
+	// delete below can absorb only a copy that existed during this attempt.
+	// A copy created after this read is a real event that must survive.
+	// Without AbsorbQueued nothing is read, so nothing is absorbed.
+	var queuedAttrs *storage.ObjectAttrs
+	if opts.AbsorbQueued {
+		queuedAttrs, err = o.client.Object(queuedPrefix + key).Attrs(ctx)
+		switch {
+		case err == nil:
+		case isNotFound(err):
+			queuedAttrs = nil
+		default:
+			clog.WarnContextf(ctx, "Deadletter: failed to read queued copy of key %q: %v", key, err)
+			return fmt.Errorf("failed to read queued copy: %w", err)
+		}
+	}
 
 	// Copy the in-progress task to the dead letter queue. The copy source is
 	// pinned to the generation we leased so that a replacement by another
@@ -1208,20 +1233,84 @@ func (o *inProgressKey) Deadletter(ctx context.Context) error {
 		return fmt.Errorf("failed to create dead letter entry: %w", err)
 	}
 
+	// The dead letter absorbs a copy a producer queued during this attempt.
+	// Left behind, that copy carries no attempts, so its claim would start a
+	// fresh retry budget for a key that just spent one. Delete it while the
+	// in-progress object still exists: Start cannot claim a queued copy past
+	// it, so no other dispatcher can take the copy first. The delete is
+	// pinned to the generation read above: producer merges into that copy
+	// change only its metadata, so it is still absorbed, while a copy
+	// enqueued after the read, for instance once a concurrent sweeper
+	// finished this same move, has a new generation and survives. Not-found
+	// or a failed precondition leaves nothing of this attempt's to absorb.
+	absorbed := false
+	if queuedAttrs != nil {
+		queued := o.client.Object(queuedPrefix + key).If(storage.Conditions{GenerationMatch: queuedAttrs.Generation})
+		switch err := deleteWithRetry(ctx, queued); {
+		case err == nil:
+			absorbed = true
+		case !lostOwnership(err):
+			clog.WarnContextf(ctx, "Deadletter: failed to delete queued copy of key %q: %v", key, err)
+			return fmt.Errorf("failed to delete queued copy: %w", err)
+		}
+	}
+
 	// Delete the in-progress task
 	if err := deleteWithRetry(ctx, o.client.Object(o.attrs.Name).If(conds)); err != nil {
 		if lostOwnership(err) {
 			// The dead-letter entry already exists, so this is not a skip:
-			// either the conditioned delete succeeded and the client's
-			// idempotent retry saw the object gone, or another attempt
-			// replaced the object between our copy and delete, in which case
-			// the new owner's lease object must be left intact and a repeated
-			// sweep overwrites the entry.
+			// either the delete already landed, through the client's
+			// idempotent retry or a concurrent sweeper finishing the same
+			// move, or a live owner refreshed or replaced the object between
+			// our copy and delete, in which case its lease object must be
+			// left intact and a repeated sweep overwrites the entry. A live
+			// owner's Complete would then remove that entry, so a queued copy
+			// absorbed above would be the only record of the producer's
+			// event: put it back. The restored copy keeps this attempt's
+			// count, so when the delete did land its claim gets at most one
+			// more attempt before the dispatcher's max-retry cutoff
+			// dead-letters it again, while an event the remaining owner's
+			// work may not cover survives.
 			clog.WarnContextf(ctx, "Deadletter: lost ownership of key %q, skipping delete: %v", key, err)
+			if absorbed {
+				metadata := maps.Clone(queuedAttrs.Metadata)
+				if metadata == nil {
+					metadata = make(map[string]string, 1)
+				}
+				attempts := max(int64(o.attemptsLocked()), parsePriority(metadata[attemptsMetadataKey]))
+				metadata[attemptsMetadataKey] = strconv.FormatInt(attempts, 10)
+				if err := restoreQueued(ctx, o.client, key, metadata); err != nil {
+					// BUG: a failed restore drops the producer's event,
+					// and nothing retries it. A restored copy also keeps
+					// the producer's non-floor not-before, so a later
+					// enqueue that cuts it short can still reset attempts.
+					clog.WarnContextf(ctx, "Deadletter: failed to restore queued copy of key %q: %v", key, err)
+					return fmt.Errorf("failed to restore queued copy: %w", err)
+				}
+			}
 			return nil
 		}
 		clog.WarnContextf(ctx, "Deadletter: failed to delete in-progress object for key %q: %v", key, err)
 		return err
+	}
+	return nil
+}
+
+// restoreQueued re-creates an empty queued copy of key carrying metadata. A
+// copy that already exists means a producer queued the key again, so its
+// event is present and the failed precondition is not an error.
+func restoreQueued(ctx context.Context, client ClientInterface, key string, metadata map[string]string) error {
+	writer := client.Object(queuedPrefix + key).If(storage.Conditions{
+		DoesNotExist: true,
+	}).NewWriter(ctx)
+	// The object is empty; see Enqueue for why the minimum chunk size.
+	writer.ChunkSize = googleapi.MinUploadChunkSize
+	writer.Metadata = metadata
+	if _, err := writer.Write([]byte("")); err != nil {
+		return fmt.Errorf("Write() = %w", err)
+	}
+	if _, err := checkPreconditionFailedOk(writer.Close()); err != nil {
+		return fmt.Errorf("Close() = %w", err)
 	}
 	return nil
 }

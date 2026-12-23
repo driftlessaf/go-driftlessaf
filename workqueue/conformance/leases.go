@@ -78,6 +78,37 @@ func TestLeases(t *testing.T, lease time.Duration, ctor func(identity string) wo
 		_, _ = checkQueue(t, b, ExpectedState{})
 	})
 
+	lt.scenario("a floored requeue of an orphan keeps its attempts in a queued copy", func(ctx context.Context, t *testing.T) {
+		a := lt.queue(t, "a")
+		lt.abandon(ctx, t, a, "foo")
+
+		// A producer enqueues the key while its owner is dying, so a queued
+		// copy with no attempts waits behind the orphan.
+		if err := a.Queue(ctx, "foo", workqueue.Options{}); err != nil {
+			t.Fatalf("Queue during the claim failed: %v", err)
+		}
+
+		b := lt.queue(t, "b")
+		orphan := lt.waitOrphaned(t, b, "foo")
+		if err := orphan.RequeueWithOptions(ctx, workqueue.Options{NotBeforeFloor: true}); err != nil {
+			t.Fatalf("RequeueWithOptions of the orphan failed: %v", err)
+		}
+		_, qd := checkQueue(t, b, ExpectedState{Queued: []string{"foo"}})
+
+		owned, err := qd[0].Start(ctx)
+		if err != nil {
+			t.Fatalf("Start of the recovered key failed: %v", err)
+		}
+		// The abandoned run counts, even though the claim took the copy.
+		if got, want := owned.GetAttempts(), 2; got != want {
+			t.Errorf("GetAttempts() of the recovered key: got = %d, want = %d", got, want)
+		}
+		if err := owned.Complete(ctx); err != nil {
+			t.Fatalf("Complete failed: %v", err)
+		}
+		_, _ = checkQueue(t, b, ExpectedState{})
+	})
+
 	lt.scenario("a dispatcher that lost a key cannot settle it", func(ctx context.Context, t *testing.T) {
 		a := lt.queue(t, "a")
 		stale := lt.abandon(ctx, t, a, "foo")
