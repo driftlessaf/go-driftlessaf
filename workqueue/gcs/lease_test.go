@@ -728,6 +728,51 @@ func TestHeartbeatLandsASlowRenewal(t *testing.T) {
 	}
 }
 
+// TestHeartbeatKeepsTheIntervalOfItsClaim changes RefreshInterval under a
+// running heartbeat, as a test of another package does when it restores the
+// interval: it cannot wait for the heartbeat of a key it never finishes. The
+// heartbeat must renew on the interval its claim was made with, and under
+// -race must not read the variable at all.
+func TestHeartbeatKeepsTheIntervalOfItsClaim(t *testing.T) {
+	orig := RefreshInterval
+	t.Cleanup(func() { RefreshInterval = orig })
+	RefreshInterval = time.Second
+
+	key := fmt.Sprintf("test-%d", rand.Int64())
+	gen := rand.Int64N(1<<40) + 1
+	renewed := make(chan struct{}, 1)
+	f := &fakeGCS{}
+	f.handler = func(gcsCall) (int, string) {
+		select {
+		case renewed <- struct{}{}:
+		default:
+		}
+		return http.StatusOK, objectJSON(inProgressPrefix+key, gen, 2)
+	}
+	oip := newTestKey(t, newTestClient(t, f), key, gen, 1)
+	oip.attrs.Metadata[expirationMetadataKey] = leaseExpiry(time.Now().UTC().Add(3 * RefreshInterval)).Format(time.RFC3339)
+	startHeartbeatForTest(t, oip)
+	RefreshInterval = time.Hour
+
+	select {
+	case <-renewed:
+	case <-oip.Context().Done():
+		t.Fatal("the heartbeat gave up its lease before renewing it")
+	}
+	patch, ok := findCall(f.recorded(), http.MethodPatch, "/o/"+inProgressPrefix+key)
+	if !ok {
+		t.Fatal("no renewal recorded")
+	}
+	stored, err := time.Parse(time.RFC3339, rewriteMetadata(t, patch)[expirationMetadataKey])
+	if err != nil {
+		t.Fatalf("stored expiry: %v", err)
+	}
+	// Three of the changed interval is three hours away.
+	if limit := time.Now().Add(time.Hour); stored.After(limit) {
+		t.Errorf("renewed expiry: got = %s, want one three seconds from the renewal", stored.Format(time.RFC3339))
+	}
+}
+
 // TestRefreshLeaseReturnsTheStoredExpiry checks that a renewal returns the
 // expiry it wrote, to the second the metadata keeps, so the owner's stop
 // point and other consumers' orphan check use the same instant.
@@ -741,7 +786,7 @@ func TestRefreshLeaseReturnsTheStoredExpiry(t *testing.T) {
 	}
 	oip := newTestKey(t, newTestClient(t, f), key, gen, 1)
 
-	got, ok := oip.refreshLease(t.Context(), time.Now().Add(time.Hour))
+	got, ok := oip.refreshLease(t.Context(), currentLeaseIntervals(), time.Now().Add(time.Hour))
 	if !ok {
 		t.Fatal("refreshLease: got = not renewed, want renewed")
 	}

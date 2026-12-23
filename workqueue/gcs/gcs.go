@@ -137,6 +137,9 @@ func (w *wq) Identity() string {
 // a flag by binaries wrapping this library.  However, binary authors should use
 // caution to pass consistent values to the key ingress and dispatchers, or they
 // may see unexpected behavior.
+//
+// Start reads it, and the claimed key's heartbeat keeps that value. Changing it
+// races only with a concurrent Start, not with heartbeats still running.
 // TODO(mattmoor): What's the right balance here?
 var RefreshInterval = 5 * time.Minute
 
@@ -1228,11 +1231,26 @@ func (o *inProgressKey) Context() context.Context {
 	return o.ownerCtx
 }
 
+// leaseIntervals are the values of RefreshInterval and heartbeatRetryInterval
+// that one heartbeat runs on.
+type leaseIntervals struct {
+	refresh time.Duration
+	retry   time.Duration
+}
+
+func currentLeaseIntervals() leaseIntervals {
+	return leaseIntervals{refresh: RefreshInterval, retry: heartbeatRetryInterval}
+}
+
 func (o *inProgressKey) startHeartbeat(ctx context.Context) {
 	ctx, cancel := context.WithCancel(ctx)
 	o.ownerCtx = ctx
 	o.ownerCancel = cancel
 	o.heartbeatStopped = make(chan struct{})
+	// Read here, not in the goroutine: a caller that never finishes the key
+	// cannot wait for the goroutine to exit, so it could not change
+	// RefreshInterval without racing it.
+	intervals := currentLeaseIntervals()
 
 	go func() {
 		defer close(o.heartbeatStopped)
@@ -1242,12 +1260,12 @@ func (o *inProgressKey) startHeartbeat(ctx context.Context) {
 		// interval from creation; each successful refresh pushes it out again.
 		// Prefer the stamped expiration over recomputing it, so we never
 		// believe the lease outlives what other dispatchers can observe.
-		expiry := time.Now().UTC().Add(3 * RefreshInterval)
+		expiry := time.Now().UTC().Add(3 * intervals.refresh)
 		if exp, err := time.Parse(time.RFC3339, o.attrs.Metadata[expirationMetadataKey]); err == nil {
 			expiry = exp
 		}
 
-		timer := time.NewTimer(nextRenewal(expiry))
+		timer := time.NewTimer(intervals.nextRenewal(expiry))
 		defer timer.Stop()
 		for {
 			select {
@@ -1255,12 +1273,12 @@ func (o *inProgressKey) startHeartbeat(ctx context.Context) {
 				return
 
 			case <-timer.C:
-				newExpiry, ok := o.refreshLease(ctx, expiry)
+				newExpiry, ok := o.refreshLease(ctx, intervals, expiry)
 				if !ok {
 					return
 				}
 				expiry = newExpiry
-				timer.Reset(nextRenewal(expiry))
+				timer.Reset(intervals.nextRenewal(expiry))
 			}
 		}
 	}()
@@ -1270,8 +1288,8 @@ func (o *inProgressKey) startHeartbeat(ctx context.Context) {
 // lapses at expiry: a refresh interval, or less once under two intervals of
 // the lease are left. A claim slow enough to eat into its lease is renewed at
 // once, rather than an interval later when it may be past the stop point.
-func nextRenewal(expiry time.Time) time.Duration {
-	return min(RefreshInterval, time.Until(expiry.Add(-2*RefreshInterval)))
+func (i leaseIntervals) nextRenewal(expiry time.Time) time.Duration {
+	return min(i.refresh, time.Until(expiry.Add(-2*i.refresh)))
 }
 
 // leaseExpiry rounds t up to the whole second the expiration metadata stores,
@@ -1291,17 +1309,17 @@ func leaseExpiry(t time.Time) time.Time {
 // under us), or once the lease can no longer be extended by that point, it
 // returns false so the caller cancels the in-progress work before another
 // consumer may claim the key.
-func (o *inProgressKey) refreshLease(ctx context.Context, expiry time.Time) (time.Time, bool) {
+func (o *inProgressKey) refreshLease(ctx context.Context, intervals leaseIntervals, expiry time.Time) (time.Time, bool) {
 	// Others may claim the key once the lease lapses, so the work must have
 	// stopped by then: give up half a refresh interval earlier, to leave it
 	// time to wind down, and never let an attempt run past that point.
-	stopBy := expiry.Add(-RefreshInterval / 2)
+	stopBy := expiry.Add(-intervals.refresh / 2)
 	// Pace retries at a third of the refresh interval at most, so that
 	// shortening RefreshInterval (a public knob) still leaves several retries
 	// before stopBy. Each attempt keeps the longer timeout it always had, so
 	// a slow but working storage response still lands.
-	retryInterval := min(heartbeatRetryInterval, RefreshInterval/3)
-	attemptTimeout := min(heartbeatRetryInterval, RefreshInterval)
+	retryInterval := min(intervals.retry, intervals.refresh/3)
+	attemptTimeout := min(intervals.retry, intervals.refresh)
 
 	for {
 		// A canceled owner (cleanup underway) must not contend for the write
@@ -1310,7 +1328,7 @@ func (o *inProgressKey) refreshLease(ctx context.Context, expiry time.Time) (tim
 			return time.Time{}, false
 		}
 
-		newExpiry := leaseExpiry(time.Now().UTC().Add(3 * RefreshInterval))
+		newExpiry := leaseExpiry(time.Now().UTC().Add(3 * intervals.refresh))
 
 		// The function invocation is to scope the defers, and the lock is
 		// released between retries so cleanup paths are not blocked while
