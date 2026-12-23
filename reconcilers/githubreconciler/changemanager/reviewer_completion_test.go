@@ -22,14 +22,16 @@ import (
 
 func TestReviewerOwnedCompletion(t *testing.T) {
 	for _, tc := range []struct {
-		name, owner, repo, login, typename, body string
-		enabled, committed, separate, failed     bool
-		want                                     []string
+		name, owner, repo, login, typename, body        string
+		enabled, committed, separate, replyOnly, failed bool
+		want                                            []string
 	}{
 		{name: "combined fixing push", enabled: true, committed: true, want: []string{"reply:PRRT_a"}},
-		{name: "combined earlier fix without push", enabled: true, want: []string{"reply:PRRT_a"}},
+		{name: "combined fix without push", enabled: true},
+		{name: "evidence reply without push", enabled: true, replyOnly: true, want: []string{"reply:PRRT_a"}},
+		{name: "evidence reply with unrelated push", enabled: true, replyOnly: true, committed: true, want: []string{"reply:PRRT_a"}},
 		{name: "separate fixing push", enabled: true, separate: true, committed: true, want: []string{"reply:PRRT_a"}},
-		{name: "separate refutation without push", enabled: true, separate: true, want: []string{"reply:PRRT_a"}},
+		{name: "separate fix without push", enabled: true, separate: true},
 		{name: "failed repair", enabled: true, failed: true},
 		{name: "default unchanged", committed: true, want: []string{"reply:PRRT_a", "resolve:PRRT_a"}},
 		{name: "default without push"},
@@ -80,11 +82,13 @@ func TestReviewerOwnedCompletion(t *testing.T) {
 				t.Fatal(err)
 			}
 			cb := s.FindingCallbacks()
-			if tc.separate {
+			if tc.separate || tc.replyOnly {
 				if err := cb.Reply(t.Context(), "PRRT_a", "The caller already handles this; please reassess."); err != nil {
 					t.Fatal(err)
 				}
-				err = cb.Resolve(t.Context(), "PRRT_a")
+				if !tc.replyOnly {
+					err = cb.Resolve(t.Context(), "PRRT_a")
+				}
 			} else {
 				err = cb.ResolveWithReply(t.Context(), "PRRT_a", "The caller already handles this; please reassess.")
 			}

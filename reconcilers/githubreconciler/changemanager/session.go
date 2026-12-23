@@ -1245,8 +1245,9 @@ func (s *Session[T]) findingByID(kind callbacks.FindingKind, identifier string) 
 // carries its disposition or does not happen (see flushThreadActions), and the
 // refusal tells the agent to post one rather than dropping its resolution at
 // the flush.
-// WithReviewerOwnedCompletion turns matching resolution requests into evidence
-// replies; the originating reviewer retains completion authority.
+// WithReviewerOwnedCompletion turns committed resolution requests into evidence
+// replies; the originating reviewer retains completion authority. Without a
+// fixing push, evidence uses Reply instead.
 func (s *Session[T]) FindingCallbacks() callbacks.FindingCallbacks {
 	// Built on the reconciler goroutine before any tool runs, so the lazy
 	// creation is not racing the tool calls that use the queue.
@@ -1294,9 +1295,7 @@ func (s *Session[T]) FindingCallbacks() callbacks.FindingCallbacks {
 			if s.repliesEnabled() && !s.threads.hasReply(identifier) {
 				return errors.New("reply to the finding before resolving it: a thread is resolved only once a reply states its disposition")
 			}
-			if _, owned := s.reviewerOwnedThreads[identifier]; !owned {
-				s.threads.addResolve(identifier)
-			}
+			s.threads.addResolve(identifier)
 			return nil
 		},
 	}
@@ -1310,8 +1309,7 @@ func (s *Session[T]) FindingCallbacks() callbacks.FindingCallbacks {
 			if body == "" {
 				return errors.New("empty reply body")
 			}
-			_, owned := s.reviewerOwnedThreads[identifier]
-			s.threads.addDisposition(identifier, body, !owned)
+			s.threads.addDisposition(identifier, body)
 			return nil
 		}
 	}
@@ -1385,15 +1383,15 @@ func (q *threadActions) addReply(threadID, body string) {
 
 // addDisposition records both actions under one lock, so concurrent calls
 // cannot observe a resolution without its disposition. Identical retries keep
-// one reply and, when requested, one resolution.
-func (q *threadActions) addDisposition(threadID, body string, resolve bool) {
+// one reply and one resolution.
+func (q *threadActions) addDisposition(threadID, body string) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	reply := threadReply{threadID: threadID, body: body}
 	if !slices.Contains(q.replies, reply) {
 		q.replies = append(q.replies, reply)
 	}
-	if resolve && !slices.Contains(q.resolves, threadID) {
+	if !slices.Contains(q.resolves, threadID) {
 		q.resolves = append(q.resolves, threadID)
 	}
 }
@@ -1463,10 +1461,10 @@ func (s *Session[T]) BeginThreadActionScope() (discard func()) {
 // committed reports whether the run's finished change reached the branch; a
 // partial change from a run that stopped early (see PublishAsDraft) does not
 // count. When it did,
-// every reply is posted and every requested thread resolved, replies first so
-// a resolved thread carries its disposition. When nothing was committed, only
-// replies on threads the agent did not ask to resolve are posted: those are
-// refutations that stand without a change, whereas a "fixed" disposition or a
+// every reply is posted and threads not owned by a reviewer are resolved,
+// replies first so a resolved thread carries its disposition. When nothing was
+// committed, only replies on threads the agent did not ask to resolve are posted.
+// Those are refutations that stand without a change, whereas a "fixed" disposition or a
 // resolution with no commit behind it would tell the reviewer the thread is
 // handled when it is not, so those are dropped and logged. Failures are logged
 // rather than returned: the commit is already on the branch, and a thread left
@@ -1523,6 +1521,11 @@ func (s *Session[T]) flushThreadActions(ctx context.Context, committed bool) (un
 		replied[r.threadID] = append(replied[r.threadID], commentID)
 	}
 	for _, id := range resolves {
+		// Keep fix intent through the commit check above, even when only the
+		// originating reviewer may resolve the thread.
+		if _, owned := s.reviewerOwnedThreads[id]; owned {
+			continue
+		}
 		if s.repliesEnabled() && len(replied[id]) == 0 {
 			clog.WarnContext(ctx, "leaving a review thread open: no disposition reply posted on it", "thread", id)
 			continue

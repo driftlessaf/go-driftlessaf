@@ -240,7 +240,7 @@ func TestUpsertAppliesThreadActionsByOutcome(t *testing.T) {
 	}{
 		{name: "reviewer-owned pushed change publishes evidence", owned: true, wantCalls: []string{"reply:PRRT_a"}},
 		{name: "reviewer-owned partial draft drops evidence", owned: true, draft: true},
-		{name: "reviewer-owned no-change run publishes evidence", owned: true, makeErr: ErrNoChanges, wantErrIs: ErrNoChanges, wantCalls: []string{"reply:PRRT_a"}},
+		{name: "reviewer-owned no-change run drops fix claim", owned: true, makeErr: ErrNoChanges, wantErrIs: ErrNoChanges},
 		{name: "pushed change applies the reply and the resolution", wantCalls: []string{"reply:PRRT_a", "resolve:PRRT_a"}},
 		{name: "partial change published as a draft drops a fix claim and its resolution", draft: true},
 		{name: "no change drops a fix claim and its resolution", makeErr: ErrNoChanges, wantErrIs: ErrNoChanges},

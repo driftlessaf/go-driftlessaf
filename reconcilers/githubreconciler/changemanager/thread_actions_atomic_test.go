@@ -18,12 +18,14 @@ import (
 
 func TestResolveWithReplyPublication(t *testing.T) {
 	tests := []struct {
-		name, identifier, body string
-		committed, wantErr     bool
-		want                   []string
+		name, identifier, body    string
+		committed, owned, wantErr bool
+		want                      []string
 	}{
 		{name: "published fix", identifier: "PRRT_a", body: "Fixed the bound.", committed: true, want: []string{"reply:PRRT_a", "resolve:PRRT_a"}},
 		{name: "no commit", identifier: "PRRT_a", body: "Fixed the bound."},
+		{name: "reviewer-owned published fix", identifier: "PRRT_a", body: "Fixed the bound.", owned: true, committed: true, want: []string{"reply:PRRT_a"}},
+		{name: "reviewer-owned no commit", identifier: "PRRT_a", body: "Fixed the bound.", owned: true},
 		{name: "unknown thread", identifier: "PRRT_foreign", body: "Fixed.", committed: true, wantErr: true},
 		{name: "review body", identifier: reviewBodyIdentifierPrefix + "1", body: "Fixed.", committed: true, wantErr: true},
 		{name: "conversation", identifier: conversationIdentifierPrefix + "1", body: "Fixed.", committed: true, wantErr: true},
@@ -40,6 +42,9 @@ func TestResolveWithReplyPublication(t *testing.T) {
 				{Kind: callbacks.FindingKindReview, Identifier: conversationIdentifierPrefix + "1"},
 				{Kind: callbacks.FindingKindCICheck, Identifier: "ci"},
 			}}
+			if tc.owned {
+				s.reviewerOwnedThreads = map[string]struct{}{"PRRT_a": {}}
+			}
 			provider := toolcall.NewFindingToolsProvider(toolcall.NewEmptyToolsProvider[string]())
 			tools, err := provider.Tools(t.Context(), toolcall.NewFindingTools(toolcall.EmptyTools{}, s.FindingCallbacks()))
 			if err != nil {
