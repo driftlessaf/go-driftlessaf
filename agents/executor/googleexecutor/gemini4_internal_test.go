@@ -61,6 +61,12 @@ func TestNewOutputTokenLimit(t *testing.T) {
 			WithModel[*testBindable, *testResponse]("gemini-4-argon"),
 		},
 	}, {
+		name: "versionless id with the gemini 4 surface above one request",
+		opts: []Option[*testBindable, *testResponse]{
+			WithModel[*testBindable, *testResponse]("gemini-titanium"),
+			WithMaxOutputTokens[*testBindable, *testResponse](128000),
+		},
+	}, {
 		name: "gemini 4 above its context window",
 		opts: []Option[*testBindable, *testResponse]{
 			WithModel[*testBindable, *testResponse]("gemini-4-argon"),

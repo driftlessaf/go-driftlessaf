@@ -61,7 +61,7 @@ const (
 	PromptProfileClaude52 PromptProfile = "claude-5-2"
 	// PromptProfileClaude55 covers Opus 5.5, Sonnet 5.5 and Haiku 5.5.
 	PromptProfileClaude55 PromptProfile = "claude-5-5"
-	// PromptProfileGemini4 covers every Gemini 4 id.
+	// PromptProfileGemini4 covers every id with the Gemini 4 request surface.
 	PromptProfileGemini4 PromptProfile = "gemini-4"
 )
 
@@ -207,6 +207,10 @@ var contextWindows = map[string]int64{
 	// The window Google documents for Gemini Helium on Vertex AI.
 	// See: https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/guides/gemini-helium
 	"gemini-helium": 1_048_576,
+	// Probed 2026-12-18 against Vertex AI (global): a prompt of 1,040,039
+	// tokens is accepted and one of 1,060,040 is refused with "exceeds the
+	// maximum number of tokens allowed (1048576)".
+	"gemini-titanium": 1_048_576,
 	// The window that AWS's model card documents for Amazon Ergo 1.0 on
 	// Bedrock.
 	// See: https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html
@@ -395,10 +399,13 @@ func claudeInfo(id string) Info {
 // model thinks before every tool call, so tools leave out the injected
 // reasoning parameter. Every id with one of these prefixes is in the gemini-4
 // prompt profile. Gemini Helium's id carries no version, but Google lists it
-// under Gemini 4 and documents the same surface for it.
+// under Gemini 4 and documents the same surface for it. Gemini Titanium's
+// carries none either: probed 2026-12-18, it takes thinkingLevel up to XHIGH
+// and 128,000 output tokens, and refuses explicit context caches. Its output
+// limit above that is assumed from Gemini 4, not probed.
 // See: https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/guides/gemini-4-argon
 // See: https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/guides/gemini-helium
-var gemini4Prefixes = []string{"gemini-4", "gemini-helium"}
+var gemini4Prefixes = []string{"gemini-4", "gemini-helium", "gemini-titanium"}
 
 // gemini4MaxOutputTokens is the Gemini 4 context window, which input,
 // thinking and output tokens share; long decodes can fill it with output.
@@ -413,6 +420,7 @@ var xhighThinkingLevelModels = []string{
 	"gemini-4-hydrogen",
 	"gemini-4-neon",
 	"gemini-4-neon-cyber-permissive",
+	"gemini-titanium",
 }
 
 // geminiInfo derives the capability surface for a Gemini model id.
