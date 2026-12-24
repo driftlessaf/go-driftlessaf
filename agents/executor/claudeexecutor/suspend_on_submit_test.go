@@ -154,8 +154,8 @@ func TestSuspendOnSubmitResumesTheSameConversation(t *testing.T) {
 	}
 }
 
-// TestSuspendOnSubmitAnswersASiblingAsk: an ask in the submitting turn is
-// answered as not asked, so the resumed request pairs every call.
+// TestSuspendOnSubmitAnswersASiblingAsk: every ask in the submitting turn is
+// answered as not sent, so the resumed request pairs every call.
 func TestSuspendOnSubmitAnswersASiblingAsk(t *testing.T) {
 	var mu sync.Mutex
 	var bodies [][]byte
@@ -166,6 +166,7 @@ func TestSuspendOnSubmitAnswersASiblingAsk(t *testing.T) {
 		if n == 1 {
 			blocks := submitBlockSSE(t, "toolu_submit", "done")
 			blocks = append(blocks, toolUseBlockSSE(t, 1, "toolu_ask", askAFriendToolName, map[string]any{"reasoning": "r", "question": "ship it?"})...)
+			blocks = append(blocks, toolUseBlockSSE(t, 2, "toolu_ask_b", askAFriendToolName, map[string]any{"reasoning": "r", "question": "tag it?"})...)
 			return wrapTurn("msg_1", blocks...)
 		}
 		return wrapTurn("msg_2", submitBlockSSE(t, "toolu_submit_2", "again")...)
@@ -191,9 +192,11 @@ func TestSuspendOnSubmitAnswersASiblingAsk(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	got, ok := toolResultText(t, bodies[1], "toolu_ask")
-	if !ok || !strings.Contains(got, "not_asked") {
-		t.Errorf("the overtaken ask's result: got %q (found %v), want not_asked", got, ok)
+	for _, id := range []string{"toolu_ask", "toolu_ask_b"} {
+		got, ok := toolResultText(t, bodies[1], id)
+		if !ok || !strings.Contains(got, "not_asked") || !strings.Contains(got, "not sent") {
+			t.Errorf("%s result: got %q (found %v), want it reported unsent", id, got, ok)
+		}
 	}
 }
 

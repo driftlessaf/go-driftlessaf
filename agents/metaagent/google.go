@@ -152,6 +152,9 @@ func newGoogleAgentWithClient[Req promptbuilder.Bindable, Resp, CB any](
 	if construction.capacityFallback != nil {
 		executorOpts = append(executorOpts, googleexecutor.WithCapacityFallback[Req, Resp](construction.capacityFallback))
 	}
+	if config.Retry != nil {
+		executorOpts = append(executorOpts, googleexecutor.WithRetryConfig[Req, Resp](*config.Retry))
+	}
 	for _, v := range config.ResultValidators {
 		executorOpts = append(executorOpts, googleexecutor.WithResultValidator[Req, Resp](v))
 	}

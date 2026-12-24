@@ -24,6 +24,19 @@ SPDX-License-Identifier: Apache-2.0
 // cancelled. One that stops without reporting leaves a partial report: why it
 // stopped and the reasons it gave for its tool calls.
 //
+// A delegate's brief states its time box, and each of its tool results
+// carries the time left, with an instruction to report from 70% of the box
+// on. With [Options.Grace], every tool but report is refused from 85% of the
+// box, a tool call still running at its end is cancelled, and the delegate's
+// conversation ends Grace after the box.
+//
+// A report longer than [Options.SubmitLimit] is refused with a request for a
+// shorter one when Execute's executor registers [Pool.ValidateReport] as a
+// result validator. It is accepted when the turn that wrote it began at or
+// after 85% of the box, or when another such turn would not fit. The report
+// the caller receives keeps the head and tail of anything over
+// [Options.ReportLimit].
+//
 // The caller supplies what is particular to it through [Options]: the
 // delegate's tools ([Options.Tools]), how its conversation runs
 // ([Options.Execute], usually a metaagent built with the caller's model and

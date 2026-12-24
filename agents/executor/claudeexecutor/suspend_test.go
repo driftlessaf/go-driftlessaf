@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 
 	"chainguard.dev/driftlessaf/agents/checkpoint"
@@ -266,5 +267,74 @@ func TestSuspendCallerToolCollisionRejected(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "collides with a caller-registered tool") {
 		t.Errorf("Execute error: got %q, want a caller-collision message", err.Error())
+	}
+}
+
+// TestTwoAsksInOneTurnResumePairsEveryCall: when one turn calls the suspend
+// tool twice, the first call is held pending and the second is answered at
+// once, so the resumed request pairs every tool_use with a tool_result.
+func TestTwoAsksInOneTurnResumePairsEveryCall(t *testing.T) {
+	var mu sync.Mutex
+	var bodies [][]byte
+	srv := newValidatingAnthropicServer(t, func(n int, body []byte) []string {
+		mu.Lock()
+		bodies = append(bodies, body)
+		mu.Unlock()
+		if n == 1 {
+			blocks := toolUseBlockSSE(t, 0, "toolu_ask_1", askAFriendToolName, map[string]any{"question": "wait"})
+			blocks = append(blocks, toolUseBlockSSE(t, 1, "toolu_ask_2", askAFriendToolName, map[string]any{"question": "wait"})...)
+			return wrapTurn("msg_1", blocks...)
+		}
+		return wrapTurn("msg_2", toolUseBlockSSE(t, 0, "toolu_ask_3", askAFriendToolName, map[string]any{"question": "again"})...)
+	})
+
+	client := anthropic.NewClient(
+		option.WithBaseURL(srv.URL),
+		option.WithAPIKey("test"),
+		option.WithMaxRetries(0),
+	)
+	prompt, err := promptbuilder.NewPrompt("go")
+	if err != nil {
+		t.Fatalf("NewPrompt: %v", err)
+	}
+	exec, err := claudeexecutor.New[errCapRequest, errCapResponse](
+		client, prompt,
+		claudeexecutor.WithRetryConfig[errCapRequest, errCapResponse](fastRetry(0)),
+		claudeexecutor.WithMaxTurns[errCapRequest, errCapResponse](5),
+		claudeexecutor.WithSuspendTool[errCapRequest, errCapResponse](askAFriendProvider()),
+	)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	tools := map[string]claudetool.Metadata[errCapResponse]{}
+
+	_, err = exec.Execute(t.Context(), errCapRequest{}, tools)
+	susp, ok := checkpoint.AsSuspension(err)
+	if !ok {
+		t.Fatalf("Execute: got %v, want a suspension", err)
+	}
+	if len(susp.PendingToolCalls) != 1 || susp.PendingToolCalls[0].ID != "toolu_ask_1" {
+		t.Fatalf("PendingToolCalls: got %+v, want only toolu_ask_1", susp.PendingToolCalls)
+	}
+
+	resumer, ok := exec.(claudeexecutor.Resumer[errCapRequest, errCapResponse])
+	if !ok {
+		t.Fatal("executor is not a Resumer")
+	}
+	_, err = resumer.Resume(t.Context(), susp.Envelope, map[string]string{"toolu_ask_1": "done waiting"}, tools)
+	if _, ok := checkpoint.AsSuspension(err); !ok {
+		t.Fatalf("Resume: got %v, want the next turn's suspension", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(bodies) != 2 {
+		t.Fatalf("requests: got %d, want 2", len(bodies))
+	}
+	if got, ok := toolResultText(t, bodies[1], "toolu_ask_1"); !ok || !strings.Contains(got, "done waiting") {
+		t.Errorf("toolu_ask_1 result: got %q (found %v), want the answer", got, ok)
+	}
+	if got, ok := toolResultText(t, bodies[1], "toolu_ask_2"); !ok || !strings.Contains(got, "this one was not sent; ask it again") {
+		t.Errorf("toolu_ask_2 result: got %q (found %v), want it reported unsent", got, ok)
 	}
 }

@@ -135,6 +135,22 @@ func extraSubmissionResult(id string) anthropic.ContentBlockParamUnion {
 	}
 }
 
+// extraAskResult answers a suspend-tool call after the first in one turn. Its
+// question was never sent, and the model must know that: an answer to the
+// first question does not decide this one.
+func extraAskResult(id string) anthropic.ContentBlockParamUnion {
+	return anthropic.ContentBlockParamUnion{
+		OfToolResult: &anthropic.ToolResultBlockParam{
+			ToolUseID: id,
+			Content: []anthropic.ToolResultBlockParamContentUnion{{
+				OfText: &anthropic.TextBlockParam{
+					Text: `{"status":"not_asked","reason":"only one question per turn can be sent, and this one was not sent; ask it again in a later turn if you still need an answer"}`,
+				},
+			}},
+		},
+	}
+}
+
 // notAskedResult answers a suspend-tool call that a suspending submission in
 // the same turn overtook. The question was never sent, and the model must
 // know that, since its conversation continues.

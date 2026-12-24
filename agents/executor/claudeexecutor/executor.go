@@ -1441,6 +1441,13 @@ func (e *executor[Request, Response]) runConversation(
 					outcomes[i].result = extraSubmissionResult(toolUseBlocks[i].ID)
 				}
 				if isSuspend(toolUseBlocks[i].Name) {
+					// Only the first ask is held pending. A later one still
+					// needs a tool_result, or the API rejects the transcript
+					// on resume.
+					if suspendIdx >= 0 {
+						toolResults = append(toolResults, extraAskResult(toolUseBlocks[i].ID))
+						continue
+					}
 					suspendIdx = i
 					continue
 				}

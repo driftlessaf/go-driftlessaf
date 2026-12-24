@@ -20,7 +20,9 @@ import (
 	"time"
 
 	"chainguard.dev/driftlessaf/agents/agenttrace"
+	"chainguard.dev/driftlessaf/agents/executor"
 	"chainguard.dev/driftlessaf/agents/toolcall"
+	"chainguard.dev/driftlessaf/agents/toolcall/callbacks"
 	"chainguard.dev/driftlessaf/agents/toolcall/params"
 	"github.com/chainguard-dev/clog"
 )
@@ -66,11 +68,16 @@ type Result struct {
 // Options configure a [Pool]. Tools, Execute and OnStop are required.
 type Options struct {
 	// Tools returns the tools of the delegate with id. The Pool records
-	// each call for delegate_peek and the transcript.
+	// each call for delegate_peek and the transcript. ctx ends with the
+	// time box, even where Grace lets the conversation run on, or when the
+	// delegate stops, if that is sooner. No tool call outlasts it. A caller
+	// whose tools leave work running after they return can end that work on
+	// ctx rather than in OnStop, which waits for the report.
 	Tools func(ctx context.Context, id string) (map[string]toolcall.Tool[*Report], error)
 
 	// Execute runs one delegate's conversation on prompt to its report,
-	// with tools as its tool provider. ctx carries the delegate's time box,
+	// with tools as its tool provider. prompt is the brief followed by a
+	// line stating its time box. ctx carries the delegate's time box,
 	// a tracer the Pool reads the delegate's turns from, and the default
 	// agent name; Execute must start its trace from it, as metaagent does.
 	Execute func(ctx context.Context, prompt string, tools toolcall.ToolProvider[*Report, toolcall.EmptyTools]) (*Report, error)
@@ -100,7 +107,25 @@ type Options struct {
 	MaxMinutes     int
 	// Minute is the unit of the time box (default time.Minute).
 	Minute time.Duration
-	// ReportLimit bounds the report in bytes (default 16 KiB).
+	// Grace, when positive, turns the last 15% of a delegate's time box
+	// into a report-only window: every tool but report is refused, a tool
+	// call still running when the box ends is cancelled, and the
+	// conversation's context ends Grace after the box rather than at it, so
+	// a report turn that starts near the limit can finish.
+	Grace time.Duration
+	// SubmitLimit bounds the report in bytes when the delegate submits it
+	// (default 8 KiB). [Pool.ValidateReport] refuses a longer report and
+	// asks for a shorter one, except when the turn that wrote it began at
+	// or after 85% of the time box, or when another turn as long as that one
+	// plus a Minute would not fit before the context ends; then it accepts
+	// the report and ReportLimit cuts it.
+	SubmitLimit int
+	// SubmitLimitHint, when set, ends that refusal: where the delegate can
+	// keep the detail it leaves out, such as a note tool.
+	SubmitLimitHint string
+	// ReportLimit bounds the report the caller receives in bytes (default
+	// 16 KiB). A longer one keeps its head and its tail, where the next
+	// steps sit, and loses its middle.
 	ReportLimit int
 	// StepResultLimit bounds each tool result delegate_peek shows in bytes
 	// (default 2 KiB).
@@ -121,6 +146,9 @@ type Pool struct {
 	// timeBox bounds a delegate's context to d, ending it with
 	// errTimedOut. Tests replace it to end the time box on cue.
 	timeBox func(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
+	// since is how long ago a delegate started, as its tool results report
+	// it. Tests replace it to move a delegate through its time box.
+	since func(start time.Time) time.Duration
 }
 
 func timeBox(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
@@ -136,20 +164,37 @@ func New(ctx context.Context, opts Options) (*Pool, error) {
 	opts.DefaultMinutes = cmp.Or(opts.DefaultMinutes, 15)
 	opts.MaxMinutes = cmp.Or(opts.MaxMinutes, 30)
 	opts.Minute = cmp.Or(opts.Minute, time.Minute)
+	opts.SubmitLimit = cmp.Or(opts.SubmitLimit, 8<<10)
 	opts.ReportLimit = cmp.Or(opts.ReportLimit, 16<<10)
 	opts.StepResultLimit = cmp.Or(opts.StepResultLimit, 2<<10)
+	if opts.Grace < 0 {
+		return nil, fmt.Errorf("delegate: Grace %s is negative", opts.Grace)
+	}
 	if opts.DefaultMinutes > opts.MaxMinutes {
 		return nil, fmt.Errorf("delegate: DefaultMinutes %d exceeds MaxMinutes %d", opts.DefaultMinutes, opts.MaxMinutes)
 	}
-	return &Pool{ctx: ctx, opts: opts, timeBox: timeBox}, nil
+	return &Pool{ctx: ctx, opts: opts, timeBox: timeBox, since: time.Since}, nil
 }
+
+// The shares of a delegate's time box after which its tool results tell it
+// to report, and after which, with [Options.Grace], its tools are refused.
+const (
+	reportNowPercent  = 70
+	reportOnlyPercent = 85
+)
 
 type delegate struct {
 	id, title, prompt string
 	start             time.Time
+	box               time.Duration
 	cancel            context.CancelCauseFunc
 	// done is closed once the delegate has its final state.
 	done chan struct{}
+
+	// asked is how far into its box the delegate was when it was last
+	// handed a tool result or a refused report: when the turn that answers
+	// it began.
+	asked time.Duration
 
 	state   State
 	end     time.Time
@@ -212,15 +257,16 @@ func (p *Pool) start(call toolcall.ToolCall) map[string]any {
 		return params.Error("minutes must be 1 to %d, got %d", p.opts.MaxMinutes, minutes)
 	}
 	d := &delegate{id: newID(), title: arg(call, "title"), prompt: arg(call, "prompt"), start: time.Now(),
-		state: Running, done: make(chan struct{})}
+		box: time.Duration(minutes) * p.opts.Minute, state: Running, done: make(chan struct{})}
 	ctx := p.ctx
 	if p.opts.AgentName != "" {
 		ctx = agenttrace.WithDefaultAgentName(ctx, p.opts.AgentName)
 	}
 	ctx = clog.WithValues(ctx, "delegate", d.id)
+	ctx = context.WithValue(ctx, delegateKey{}, d)
 	ctx = agenttrace.WithTracer[*Report](ctx, &tracer{inner: agenttrace.TracerFromContext[*Report](ctx), p: p, d: d})
 	ctx, cancel := context.WithCancelCause(ctx)
-	ctx, stopTimer := p.timeBox(ctx, time.Duration(minutes)*p.opts.Minute)
+	ctx, stopTimer := p.timeBox(ctx, d.box+p.opts.Grace)
 	d.cancel = cancel
 
 	p.mu.Lock()
@@ -242,7 +288,9 @@ func (p *Pool) start(call toolcall.ToolCall) map[string]any {
 // run runs d's conversation to its end and hands the outcome to OnStop.
 func (p *Pool) run(ctx context.Context, d *delegate) {
 	defer close(d.done)
-	resp, err := p.opts.Execute(ctx, d.prompt, provider{p: p, d: d})
+	brief := fmt.Sprintf("%s\n\nYour time box is %d minutes. Every tool result carries time_left; call report before it runs out.",
+		d.prompt, d.box/p.opts.Minute)
+	resp, err := p.opts.Execute(ctx, brief, provider{p: p, d: d})
 	if err == nil && resp == nil {
 		err = errors.New("the conversation ended with no report")
 	}
@@ -252,6 +300,9 @@ func (p *Pool) run(ctx context.Context, d *delegate) {
 		text = resp.Text
 	case errors.Is(cause, errTimedOut):
 		state, text = TimedOut, p.partial(d, cause)
+	case errors.Is(err, executor.ErrDeadlineBudget):
+		// The executor declined a turn the time box could not fit.
+		state, text = TimedOut, p.partial(d, errTimedOut)
 	case cause != nil:
 		// Cancelled by delegate_cancel, or stopped with the Pool's context.
 		state, text = Cancelled, p.partial(d, cause)
@@ -291,13 +342,56 @@ func (p *Pool) partial(d *delegate, why error) string {
 	return b.String()
 }
 
-// cut cuts text to ReportLimit.
+// cut cuts text to ReportLimit, keeping its first 60% and its last 40%:
+// a report ends with its next steps.
 func (p *Pool) cut(text string) string {
-	if len(text) <= p.opts.ReportLimit {
+	limit := p.opts.ReportLimit
+	if len(text) <= limit {
 		return text
 	}
-	return fmt.Sprintf("%s\n\n[cut at %d of %d bytes; the delegate's transcript has all of it]",
-		strings.ToValidUTF8(text[:p.opts.ReportLimit], ""), p.opts.ReportLimit, len(text))
+	head := limit * 60 / 100
+	return fmt.Sprintf("%s\n\n[%d of %d bytes cut from the middle; the delegate's transcript has all of it]\n\n%s",
+		strings.ToValidUTF8(text[:head], ""), len(text)-limit, len(text),
+		strings.ToValidUTF8(text[len(text)-(limit-head):], ""))
+}
+
+// delegateKey is the context key of the delegate a conversation runs.
+type delegateKey struct{}
+
+// ValidateReport refuses a report longer than SubmitLimit, asking for a
+// shorter one. Register it with the executor Execute builds (metaagent's
+// Config.ResultValidators): the report tool is the executor's, so only its
+// result validators can send the delegate back to shorten it. A report
+// from outside a delegate's conversation is accepted.
+func (p *Pool) ValidateReport(ctx context.Context, r *Report, _ string) ([]callbacks.Finding, error) {
+	d, _ := ctx.Value(delegateKey{}).(*delegate)
+	if d == nil || r == nil || len(r.Text) <= p.opts.SubmitLimit {
+		return nil, nil
+	}
+	// The waiver goes by when the report's turn began, not when it landed: a
+	// long report written from the report_now warning on lands past 85% and
+	// would always be waived. A refused report costs another turn, assumed
+	// as long as this one, which must fit before the context ends. A turn
+	// begun in the report-only window gets no refusal, so a report refused
+	// after 85% of the box is taken on its next try.
+	elapsed := p.since(d.start)
+	p.mu.Lock()
+	asked := min(d.asked, elapsed)
+	p.mu.Unlock()
+	if asked >= d.box*reportOnlyPercent/100 || d.box+p.opts.Grace-elapsed < elapsed-asked+p.opts.Minute {
+		return nil, nil
+	}
+	msg := fmt.Sprintf("Your report is %d bytes, over the limit of %d. Call report again with a shorter one that keeps "+
+		"the headline, the confirmed leads with file:line and the next steps ranked.", len(r.Text), p.opts.SubmitLimit)
+	if p.opts.SubmitLimitHint != "" {
+		msg += " " + p.opts.SubmitLimitHint
+	}
+	msg += fmt.Sprintf(" time_left: %s of %s.", max(d.box-elapsed, 0).Round(time.Second), d.box.Round(time.Second))
+	p.mu.Lock()
+	d.steps = append(d.steps, step{tool: "report", args: fmt.Sprintf(`{"bytes":%d}`, len(r.Text)), result: msg})
+	d.asked = max(d.asked, elapsed)
+	p.mu.Unlock()
+	return []callbacks.Finding{{Kind: callbacks.FindingKindReview, Identifier: "report-too-long", Name: "report length", Details: msg}}, nil
 }
 
 // transcript is d's brief, every step in full, and its report; p.mu must
@@ -413,14 +507,22 @@ func (p *Pool) record(d *delegate, call toolcall.ToolCall, res map[string]any, t
 	d.live = live
 }
 
-// provider serves a delegate the caller's tools, each call recorded.
+// provider serves a delegate the caller's tools, each call recorded and
+// each result stamped with the delegate's clock. The report tool is the
+// executor's, not one of these, so the report-only window never refuses it.
 type provider struct {
 	p *Pool
 	d *delegate
 }
 
 func (pr provider) Tools(ctx context.Context, _ toolcall.EmptyTools) (map[string]toolcall.Tool[*Report], error) {
-	tools, err := pr.p.opts.Tools(ctx, pr.d.id)
+	box := ctx
+	if pr.p.opts.Grace > 0 {
+		var stop context.CancelFunc
+		box, stop = pr.p.timeBox(ctx, pr.d.box-pr.p.since(pr.d.start))
+		context.AfterFunc(ctx, stop)
+	}
+	tools, err := pr.p.opts.Tools(box, pr.d.id)
 	if err != nil {
 		return nil, err
 	}
@@ -430,8 +532,26 @@ func (pr provider) Tools(ctx context.Context, _ toolcall.EmptyTools) (map[string
 	for name, t := range tools {
 		inner := t.Handler
 		t.Handler = func(ctx context.Context, call toolcall.ToolCall, trace *agenttrace.Trace[*Report], resp **Report) map[string]any {
-			res := inner(ctx, call, trace, resp)
+			var res map[string]any
+			if pr.p.opts.Grace > 0 && pr.p.since(pr.d.start) >= pr.d.box*reportOnlyPercent/100 {
+				res = params.Error("Your time box is up: call report now with what you have. No other tool runs from here on.")
+			} else {
+				// The inner result may be shared, so the clock goes on a copy.
+				ctx, cancel := context.WithCancelCause(ctx)
+				stop := context.AfterFunc(box, func() { cancel(context.Cause(box)) })
+				res = maps.Clone(inner(ctx, call, trace, resp))
+				stop()
+				cancel(nil)
+				if res == nil {
+					res = map[string]any{}
+				}
+			}
 			pr.p.record(pr.d, call, res, trace)
+			elapsed := pr.p.since(pr.d.start)
+			stampClock(res, pr.d.box, elapsed)
+			pr.p.mu.Lock()
+			pr.d.asked = max(pr.d.asked, elapsed)
+			pr.p.mu.Unlock()
 			return res
 		}
 		out[name] = t
@@ -440,6 +560,17 @@ func (pr provider) Tools(ctx context.Context, _ toolcall.EmptyTools) (map[string
 }
 
 var _ toolcall.ToolProvider[*Report, toolcall.EmptyTools] = (*provider)(nil)
+
+// stampClock adds to res how much of a delegate's time box is left after
+// elapsed and, from reportNowPercent of it on, an instruction to report.
+// A model that cannot see the time does not wind down before the box ends.
+func stampClock(res map[string]any, box, elapsed time.Duration) {
+	res["time_left"] = fmt.Sprintf("%s of %s (%s elapsed)",
+		max(box-elapsed, 0).Round(time.Second), box.Round(time.Second), elapsed.Round(time.Second))
+	if elapsed >= box*reportNowPercent/100 {
+		res["report_now"] = "Stop investigating: call report on your next turn with what you have."
+	}
+}
 
 // tracer forwards a delegate's traces to the tracer installed before it,
 // and keeps the delegate's trace id and recorded turns.

@@ -17,14 +17,18 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
+	"unicode/utf8"
 
 	"chainguard.dev/driftlessaf/agents/agenttrace"
 	"chainguard.dev/driftlessaf/agents/effort"
+	"chainguard.dev/driftlessaf/agents/executor"
 	"chainguard.dev/driftlessaf/agents/metaagent"
 	"chainguard.dev/driftlessaf/agents/modelrouter"
 	"chainguard.dev/driftlessaf/agents/promptbuilder"
 	"chainguard.dev/driftlessaf/agents/toolcall"
+	"chainguard.dev/driftlessaf/agents/toolcall/callbacks"
 	"github.com/anthropics/anthropic-sdk-go"
 	"github.com/anthropics/anthropic-sdk-go/option"
 )
@@ -197,6 +201,7 @@ func newHarness(t *testing.T, opts Options) *harness {
 				Effort:              effort.High,
 				MaxTokens:           4096,
 				OmitSubmitReasoning: true,
+				ResultValidators:    []callbacks.ResultValidator[*Report]{h.pool.ValidateReport},
 			})
 			if err != nil {
 				return nil, err
@@ -326,6 +331,12 @@ func TestReportReachesOnStop(t *testing.T) {
 			t.Errorf("the delegate has no %s tool", name)
 		}
 	}
+	if !strings.Contains(reqs[0], "Your time box is 15 minutes") {
+		t.Errorf("the delegate's brief does not state its time box: %s", reqs[0])
+	}
+	if !strings.Contains(reqs[1], `time_left`) || !strings.Contains(reqs[1], "of 15m0s") {
+		t.Errorf("the delegate's tool result lacks time_left: %s", reqs[1])
+	}
 	h.pool.Wait()
 	if got := h.tracedInput(); got != 2000 {
 		t.Errorf("input tokens traced: got = %d, want = 2000", got)
@@ -367,16 +378,19 @@ func TestRunConcurrently(t *testing.T) {
 	}
 }
 
-// TestTimesOut pins the time box: it is minutes long, and a delegate whose
-// model turn outlasts it stops as timed_out, with a report that carries the
-// reasons it gave so far. The time box ends when the second turn arrives
-// rather than on a real timer, so a slow runner cannot end it early.
+// TestTimesOut pins the time box: its context ends Grace after the minutes
+// asked for, and a delegate whose model turn outlasts it stops as
+// timed_out, with a report that carries the reasons it gave so far. The
+// time box ends when the second turn arrives rather than on a real timer,
+// so a slow runner cannot end it early.
 func TestTimesOut(t *testing.T) {
-	h := newHarness(t, Options{})
+	h := newHarness(t, Options{Grace: 3 * time.Minute})
 	expire := make(chan struct{})
-	var boxed time.Duration
+	h.pool.since = func(time.Time) time.Duration { return 0 }
+	// The conversation's limit first, then the tools'.
+	boxed := make(chan time.Duration, 2)
 	h.pool.timeBox = func(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
-		boxed = d
+		boxed <- d
 		ctx, cancel := context.WithCancelCause(ctx)
 		go func() {
 			select {
@@ -390,8 +404,11 @@ func TestTimesOut(t *testing.T) {
 	h.model.lane("DELEGATE-T", call{name: "look", args: `{"reasoning":"PARTIAL-THOUGHT"}`},
 		call{block: true, do: func() { close(expire) }})
 	r := h.result(h.start(map[string]any{"title": "T", "prompt": "DELEGATE-T", "minutes": float64(2)}))
-	if boxed != 2*time.Minute {
-		t.Errorf("time box: got = %v, want = 2m", boxed)
+	if got := <-boxed; got != 5*time.Minute {
+		t.Errorf("conversation's limit: got = %v, want = 5m (2m and 3m of grace)", got)
+	}
+	if got := <-boxed; got != 2*time.Minute {
+		t.Errorf("tools' limit: got = %v, want = 2m", got)
 	}
 	if r.State != TimedOut || !strings.Contains(r.Report, "PARTIAL-THOUGHT") || !strings.Contains(r.Report, "time box") {
 		t.Errorf("result: got = %+v, want timed_out with the partial reasons", r)
@@ -401,6 +418,152 @@ func TestTimesOut(t *testing.T) {
 	// tokens reach OnTrace; the turn cut off reported none.
 	if got := h.tracedInput(); got != 1000 {
 		t.Errorf("input tokens traced: got = %d, want = 1000", got)
+	}
+}
+
+// TestClock pins the clock on a delegate's tool results: time_left from
+// the start, the report-now line from 70% of the box, and with Grace every
+// tool refused, unrun but recorded, from 85% of it.
+func TestClock(t *testing.T) {
+	const box = 10 * time.Minute
+	for _, tc := range []struct {
+		name          string
+		grace, after  time.Duration
+		wantLeft      string
+		wantReportNow bool
+		wantRefused   bool
+	}{
+		{name: "start", grace: 3 * time.Minute, wantLeft: "10m0s of 10m0s (0s elapsed)"},
+		{name: "before 70%", grace: 3 * time.Minute, after: 6*time.Minute + 59*time.Second, wantLeft: "3m1s of 10m0s (6m59s elapsed)"},
+		{name: "at 70%", grace: 3 * time.Minute, after: 7 * time.Minute, wantLeft: "3m0s of 10m0s (7m0s elapsed)", wantReportNow: true},
+		{name: "at 85%", grace: 3 * time.Minute, after: 8*time.Minute + 30*time.Second, wantLeft: "1m30s of 10m0s (8m30s elapsed)",
+			wantReportNow: true, wantRefused: true},
+		{name: "past the box", grace: 3 * time.Minute, after: 11 * time.Minute, wantLeft: "0s of 10m0s (11m0s elapsed)",
+			wantReportNow: true, wantRefused: true},
+		{name: "at 85% with no grace", after: 8*time.Minute + 30*time.Second, wantLeft: "1m30s of 10m0s (8m30s elapsed)", wantReportNow: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ran := 0
+				p, err := New(t.Context(), Options{
+					Tools: func(context.Context, string) (map[string]toolcall.Tool[*Report], error) {
+						look := lookTool()
+						inner := look.Handler
+						look.Handler = func(ctx context.Context, call toolcall.ToolCall, trace *agenttrace.Trace[*Report], resp **Report) map[string]any {
+							ran++
+							return inner(ctx, call, trace, resp)
+						}
+						return map[string]toolcall.Tool[*Report]{"look": look}, nil
+					},
+					Execute: func(context.Context, string, toolcall.ToolProvider[*Report, toolcall.EmptyTools]) (*Report, error) {
+						return nil, errors.New("not run")
+					},
+					OnStop: func(context.Context, Result) {},
+					Grace:  tc.grace,
+				})
+				if err != nil {
+					t.Fatalf("New: %v", err)
+				}
+				d := &delegate{id: "d-clock", start: time.Now(), box: box, state: Running}
+				tools, err := provider{p: p, d: d}.Tools(t.Context(), toolcall.EmptyTools{})
+				if err != nil {
+					t.Fatalf("Tools: %v", err)
+				}
+				time.Sleep(tc.after)
+				trace := agenttrace.ByCode[*Report]().NewTrace(t.Context(), "delegate")
+				res := tools["look"].Handler(t.Context(), toolcall.ToolCall{ID: "1", Name: "look", Args: map[string]any{"what": "X"}}, trace, nil)
+
+				if got := res["time_left"]; got != tc.wantLeft {
+					t.Errorf("time_left: got = %v, want = %q", got, tc.wantLeft)
+				}
+				if _, got := res["report_now"]; got != tc.wantReportNow {
+					t.Errorf("report_now present: got = %t, want = %t (%v)", got, tc.wantReportNow, res)
+				}
+				msg, _ := res["error"].(string)
+				if got := strings.Contains(msg, "call report now"); got != tc.wantRefused {
+					t.Errorf("refused: got = %t, want = %t (%v)", got, tc.wantRefused, res)
+				}
+				wantRan, wantSaw := 1, any("X")
+				if tc.wantRefused {
+					wantRan, wantSaw = 0, nil
+				}
+				if ran != wantRan || res["saw"] != wantSaw {
+					t.Errorf("tool ran %d times with saw = %v, want %d and %v", ran, res["saw"], wantRan, wantSaw)
+				}
+				if len(d.steps) != 1 {
+					t.Errorf("steps recorded: got = %d, want = 1", len(d.steps))
+				}
+			})
+		})
+	}
+}
+
+// TestReportOnlyWindow follows a delegate into the last 15% of its box:
+// its tool call is refused, and the report it then calls still lands.
+func TestReportOnlyWindow(t *testing.T) {
+	h := newHarness(t, Options{Grace: 3 * time.Minute})
+	h.pool.since = func(time.Time) time.Duration { return 9 * time.Minute }
+	h.model.lane("DELEGATE-R",
+		call{name: "look", args: `{"what":"WHAT-R"}`},
+		call{name: "report", args: `{"result":{"text":"REPORT-R"}}`})
+	r := h.result(h.start(map[string]any{"title": "T", "prompt": "DELEGATE-R", "minutes": float64(10)}))
+	if r.State != Done || r.Report != "REPORT-R" {
+		t.Errorf("result: got = %+v, want done with REPORT-R", r)
+	}
+	reqs := h.model.requests("DELEGATE-R")
+	if len(reqs) != 2 {
+		t.Fatalf("delegate requests: got = %d, want = 2", len(reqs))
+	}
+	if !strings.Contains(reqs[1], "call report now") || strings.Contains(reqs[1], "saw") {
+		t.Errorf("the look in the report-only window was not refused: %s", reqs[1])
+	}
+}
+
+// TestToolsEndWithTheBox pins that Grace is the report's alone: when the box
+// ends, a tool call still running is cancelled and the context Tools got is
+// done, before the delegate's next turn, and its report still lands.
+func TestToolsEndWithTheBox(t *testing.T) {
+	const minutes = 10
+	cancelled := make(chan error, 1)
+	toolsCtx := make(chan context.Context, 1)
+	h := newHarness(t, Options{
+		Grace: 3 * time.Minute,
+		Tools: func(ctx context.Context, _ string) (map[string]toolcall.Tool[*Report], error) {
+			toolsCtx <- ctx
+			look := lookTool()
+			look.Handler = func(ctx context.Context, _ toolcall.ToolCall, _ *agenttrace.Trace[*Report], _ **Report) map[string]any {
+				select {
+				case <-ctx.Done():
+					cancelled <- context.Cause(ctx)
+				case <-time.After(10 * time.Second):
+					cancelled <- errors.New("the tool call outlasted the box")
+				}
+				return map[string]any{"saw": "PART"}
+			}
+			return map[string]toolcall.Tool[*Report]{"look": look}, nil
+		},
+	})
+	// The box ends while the tool call runs; the grace never does.
+	real := h.pool.timeBox
+	h.pool.timeBox = func(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+		if d > minutes*time.Minute {
+			return real(ctx, d)
+		}
+		return real(ctx, 50*time.Millisecond)
+	}
+	h.model.lane("DELEGATE-B",
+		call{name: "look", args: `{"what":"WHAT-B"}`},
+		call{name: "report", args: `{"result":{"text":"REPORT-B"}}`, do: func() {
+			if ctx := <-toolsCtx; ctx.Err() == nil {
+				t.Error("the context Tools got outlived the box")
+			}
+		}})
+	r := h.result(h.start(map[string]any{"title": "T", "prompt": "DELEGATE-B", "minutes": float64(minutes)}))
+	if err := <-cancelled; !errors.Is(err, errTimedOut) {
+		t.Errorf("tool call's cancellation: got = %v, want = %v", err, errTimedOut)
+	}
+	if r.State != Done || r.Report != "REPORT-B" {
+		t.Errorf("result: got = %+v, want done with REPORT-B", r)
 	}
 }
 
@@ -495,14 +658,175 @@ func TestPeek(t *testing.T) {
 }
 
 // TestReportCut pins that the report OnStop and peek give is cut to
-// ReportLimit, and the transcript keeps all of it.
+// ReportLimit, keeping its head and its tail, and the transcript keeps all
+// of it.
 func TestReportCut(t *testing.T) {
 	h := newHarness(t, Options{ReportLimit: 10})
-	text := strings.Repeat("y", 50)
+	text := "HEAD" + strings.Repeat("y", 42) + "TAIL"
 	h.model.lane("DELEGATE-L", call{name: "report", args: `{"result":{"text":"` + text + `"}}`})
 	r := h.result(h.start(map[string]any{"title": "T", "prompt": "DELEGATE-L"}))
-	if !strings.HasPrefix(r.Report, strings.Repeat("y", 10)+"\n\n[cut at 10 of 50 bytes") || !strings.Contains(r.Transcript, text) {
-		t.Errorf("result: got = %+v", r)
+	want := "HEADyy\n\n[40 of 50 bytes cut from the middle; the delegate's transcript has all of it]\n\nTAIL"
+	if r.Report != want || !strings.Contains(r.Transcript, text) {
+		t.Errorf("result: got = %+v, want report %q", r, want)
+	}
+}
+
+// TestCutKeepsValidUTF8 pins that a cut through a multi-byte rune at either
+// end drops the partial rune.
+func TestCutKeepsValidUTF8(t *testing.T) {
+	p := &Pool{opts: Options{ReportLimit: 11}}
+	got := p.cut(strings.Repeat("é", 20))
+	if !utf8.ValidString(got) || !strings.HasPrefix(got, "ééé\n\n[") || !strings.HasSuffix(got, "]\n\néé") {
+		t.Errorf("cut: got = %q", got)
+	}
+}
+
+// TestSubmitLimit follows a delegate whose report is over SubmitLimit: the
+// report is refused with its size, the limit and the hint, and the shorter
+// one it sends next lands.
+func TestSubmitLimit(t *testing.T) {
+	h := newHarness(t, Options{SubmitLimit: 20, SubmitLimitHint: "HINT-N."})
+	long := strings.Repeat("z", 30)
+	h.model.lane("DELEGATE-N",
+		call{name: "report", args: `{"result":{"text":"` + long + `"}}`},
+		call{name: "report", args: `{"result":{"text":"SHORT-N"}}`})
+	r := h.result(h.start(map[string]any{"title": "T", "prompt": "DELEGATE-N"}))
+	if r.State != Done || r.Report != "SHORT-N" {
+		t.Errorf("result: got = %+v, want done with SHORT-N", r)
+	}
+	reqs := h.model.requests("DELEGATE-N")
+	if len(reqs) != 2 {
+		t.Fatalf("delegate requests: got = %d, want = 2", len(reqs))
+	}
+	for _, want := range []string{"30 bytes, over the limit of 20", "HINT-N.", "time_left"} {
+		if !strings.Contains(reqs[1], want) {
+			t.Errorf("refusal: missing %q in %s", want, reqs[1])
+		}
+	}
+	if !strings.Contains(r.Transcript, `report {"bytes":30}`) {
+		t.Errorf("transcript does not record the refused report: %s", r.Transcript)
+	}
+}
+
+// TestSubmitLimitAcceptedLate pins that a report over SubmitLimit is
+// accepted in the report-only window, or with less than a Minute left, and
+// the caller gets it cut to ReportLimit.
+func TestSubmitLimitAcceptedLate(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		minutes float64
+		grace   time.Duration
+		elapsed time.Duration
+	}{
+		{name: "report-only window", minutes: 10, grace: 3 * time.Minute, elapsed: 9 * time.Minute},
+		// Before 85% of a 5-minute box, but with 50 s left.
+		{name: "under a minute left", minutes: 5, elapsed: 4*time.Minute + 10*time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, Options{Grace: tc.grace, SubmitLimit: 20, ReportLimit: 30})
+			h.pool.since = func(time.Time) time.Duration { return tc.elapsed }
+			text := "HEAD" + strings.Repeat("w", 52) + "TAIL"
+			h.model.lane("DELEGATE-W", call{name: "report", args: `{"result":{"text":"` + text + `"}}`})
+			r := h.result(h.start(map[string]any{"title": "T", "prompt": "DELEGATE-W", "minutes": tc.minutes}))
+			if r.State != Done || !strings.HasPrefix(r.Report, "HEAD") || !strings.HasSuffix(r.Report, "TAIL") ||
+				!strings.Contains(r.Report, "cut from the middle") || !strings.Contains(r.Transcript, text) {
+				t.Errorf("result: got = %+v, want done, cut head and tail", r)
+			}
+			if n := len(h.model.requests("DELEGATE-W")); n != 1 {
+				t.Errorf("delegate requests: got = %d, want = 1", n)
+			}
+		})
+	}
+}
+
+// TestSubmitLimitByTurnStart pins that the waiver goes by when the report's
+// turn began: a report started at the report_now warning that lands past 85%
+// is still refused once, while there is room for another turn like it, and
+// a report started in the report-only window, or with no room left, is
+// taken.
+func TestSubmitLimitByTurnStart(t *testing.T) {
+	const box, grace = 10 * time.Minute, 3 * time.Minute
+	for _, tc := range []struct {
+		name           string
+		grace          time.Duration
+		box            time.Duration
+		asked, elapsed time.Duration
+		wantRefused    bool
+	}{
+		{name: "begun at 70%, landed past 85%", grace: grace, box: box, asked: 7 * time.Minute, elapsed: 9 * time.Minute, wantRefused: true},
+		{name: "begun at 85%", grace: grace, box: box, asked: 8*time.Minute + 30*time.Second, elapsed: 9 * time.Minute},
+		{name: "no room for another turn", grace: grace, box: box, asked: 7 * time.Minute, elapsed: 11 * time.Minute},
+		{name: "early", grace: grace, box: box, elapsed: time.Minute, wantRefused: true},
+		{name: "under a minute left", box: 5 * time.Minute, asked: 4 * time.Minute, elapsed: 4*time.Minute + 10*time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, err := New(t.Context(), Options{
+				Tools: func(context.Context, string) (map[string]toolcall.Tool[*Report], error) { return nil, nil },
+				Execute: func(context.Context, string, toolcall.ToolProvider[*Report, toolcall.EmptyTools]) (*Report, error) {
+					return nil, errors.New("not run")
+				},
+				OnStop:      func(context.Context, Result) {},
+				Grace:       tc.grace,
+				SubmitLimit: 20,
+			})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			elapsed := tc.elapsed
+			p.since = func(time.Time) time.Duration { return elapsed }
+			d := &delegate{id: "d-turn", start: time.Now(), box: tc.box, asked: tc.asked, state: Running}
+			ctx := context.WithValue(t.Context(), delegateKey{}, d)
+			long := &Report{Text: strings.Repeat("v", 30)}
+			findings, err := p.ValidateReport(ctx, long, "")
+			if err != nil {
+				t.Fatalf("ValidateReport: %v", err)
+			}
+			if got := len(findings) > 0; got != tc.wantRefused {
+				t.Fatalf("refused: got = %t, want = %t (%v)", got, tc.wantRefused, findings)
+			}
+			if !tc.wantRefused || tc.elapsed < tc.box*reportOnlyPercent/100 {
+				return
+			}
+			// The rewrite's turn began at the refusal, past 85%: it is taken.
+			elapsed = tc.elapsed + 30*time.Second
+			if findings, _ := p.ValidateReport(ctx, long, ""); len(findings) != 0 {
+				t.Errorf("the retry of a report refused past 85%% was refused: %v", findings)
+			}
+		})
+	}
+}
+
+// TestSubmitLimitRefusedAfterReportNow follows a delegate through the
+// pool: it gets report_now with a tool result at 70% of its box, and its
+// long report lands at 90%. The report is refused, and the shorter one it
+// sends next lands.
+func TestSubmitLimitRefusedAfterReportNow(t *testing.T) {
+	h := newHarness(t, Options{Grace: 3 * time.Minute, SubmitLimit: 20})
+	var mu sync.Mutex
+	elapsed := 7 * time.Minute
+	h.pool.since = func(time.Time) time.Duration {
+		mu.Lock()
+		defer mu.Unlock()
+		return elapsed
+	}
+	h.model.lane("DELEGATE-Z",
+		call{name: "look", args: `{"what":"Z"}`},
+		call{name: "report", args: `{"result":{"text":"` + strings.Repeat("z", 30) + `"}}`, do: func() {
+			mu.Lock()
+			defer mu.Unlock()
+			elapsed = 9 * time.Minute
+		}},
+		call{name: "report", args: `{"result":{"text":"SHORT-Z"}}`})
+	r := h.result(h.start(map[string]any{"title": "T", "prompt": "DELEGATE-Z", "minutes": float64(10)}))
+	if r.State != Done || r.Report != "SHORT-Z" {
+		t.Errorf("result: got = %+v, want done with SHORT-Z", r)
+	}
+	reqs := h.model.requests("DELEGATE-Z")
+	if len(reqs) != 3 {
+		t.Fatalf("delegate requests: got = %d, want = 3", len(reqs))
+	}
+	if !strings.Contains(reqs[1], "report_now") || !strings.Contains(reqs[2], "over the limit of 20") {
+		t.Errorf("want report_now with the look and a refusal of the long report; got %s / %s", reqs[1], reqs[2])
 	}
 }
 
@@ -601,6 +925,25 @@ func TestFails(t *testing.T) {
 				t.Errorf("live turns after failing: got = %d, want = 0", n)
 			}
 		})
+	}
+}
+
+// TestDeclinedTurnTimesOut pins that a delegate whose executor declines a turn
+// the time box could not fit counts as timed out, not failed, though its
+// context is still live.
+func TestDeclinedTurnTimesOut(t *testing.T) {
+	h := newHarness(t, Options{Execute: func(ctx context.Context, prompt string, tools toolcall.ToolProvider[*Report, toolcall.EmptyTools]) (*Report, error) {
+		ts, err := tools.Tools(ctx, toolcall.EmptyTools{})
+		if err != nil {
+			return nil, err
+		}
+		tr := agenttrace.TracerFromContext[*Report](ctx).NewTrace(ctx, prompt)
+		ts["look"].Handler(ctx, toolcall.ToolCall{ID: "1", Name: "look", Args: map[string]any{"reasoning": "LAST-STEP"}}, tr, nil)
+		return nil, fmt.Errorf("turn 2: %w", executor.ErrDeadlineBudget)
+	}})
+	r := h.result(h.start(map[string]any{"title": "T", "prompt": "P"}))
+	if r.State != TimedOut || !strings.Contains(r.Report, "time box") || !strings.Contains(r.Report, "LAST-STEP") {
+		t.Errorf("result: got = %+v, want timed_out with the step's reason", r)
 	}
 }
 

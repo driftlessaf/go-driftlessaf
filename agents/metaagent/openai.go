@@ -247,6 +247,10 @@ func newOpenAIAgentWithClient[Req promptbuilder.Bindable, Resp, CB any](
 		executorOpts = append(executorOpts, chatcompletionexecutor.WithEffort[Req, Resp](config.Effort))
 	}
 
+	if config.Retry != nil {
+		executorOpts = append(executorOpts, chatcompletionexecutor.WithRetryConfig[Req, Resp](*config.Retry))
+	}
+
 	exec, err := chatcompletionexecutor.New[Req, Resp](construction.client, config.UserPrompt, executorOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("creating OpenAI-compatible executor: %w", err)

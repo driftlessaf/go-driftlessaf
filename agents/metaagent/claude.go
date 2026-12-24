@@ -205,6 +205,10 @@ func newClaudeAgentWithMessages[Req promptbuilder.Bindable, Resp, CB any](
 		executorOpts = append(executorOpts, claudeexecutor.WithRefusalNudge[Req, Resp](config.RefusalNudgeMaxRetries))
 	}
 
+	if config.Retry != nil {
+		executorOpts = append(executorOpts, claudeexecutor.WithRetryConfig[Req, Resp](*config.Retry))
+	}
+
 	if construction.refusalFallback != nil {
 		executorOpts = append(executorOpts, claudeexecutor.WithRefusalFallback[Req, Resp](*construction.refusalFallback))
 	}

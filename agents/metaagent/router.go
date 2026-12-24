@@ -366,6 +366,11 @@ func validateRoutedConfig[Resp, CB any](config Config[Resp, CB]) error {
 	if config.RefusalNudgeMaxRetries < 0 {
 		return fmt.Errorf("creating routed meta-agent: refusal nudge max retries must not be negative, got %d", config.RefusalNudgeMaxRetries)
 	}
+	if config.Retry != nil {
+		if err := config.Retry.Validate(); err != nil {
+			return fmt.Errorf("creating routed meta-agent: retry: %w", err)
+		}
+	}
 	if config.MaxToolCallsBeforeFinalize < 0 {
 		return fmt.Errorf("creating routed meta-agent: max tool calls before finalize must not be negative, got %d", config.MaxToolCallsBeforeFinalize)
 	}
@@ -422,6 +427,9 @@ func validateRoutedConfigForProtocol[Resp, CB any](protocol modelrouter.Protocol
 	}
 	if config.RefusalFallbackModel != "" && protocol != modelrouter.ProtocolAnthropicMessages {
 		return fmt.Errorf("creating routed meta-agent: RefusalFallbackModel is supported only on the Anthropic Messages protocol, not %s", protocol)
+	}
+	if config.Retry != nil && protocol == modelrouter.ProtocolOpenAIResponses {
+		return fmt.Errorf("creating routed meta-agent: Retry is not supported on the %s protocol", protocol)
 	}
 	switch protocol {
 	case modelrouter.ProtocolGoogleGenAI:

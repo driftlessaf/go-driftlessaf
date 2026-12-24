@@ -10,6 +10,7 @@ import (
 
 	"chainguard.dev/driftlessaf/agents/effort"
 	"chainguard.dev/driftlessaf/agents/executor/claudeexecutor"
+	"chainguard.dev/driftlessaf/agents/executor/retry"
 	"chainguard.dev/driftlessaf/agents/promptbuilder"
 	"chainguard.dev/driftlessaf/agents/submitresult"
 	"chainguard.dev/driftlessaf/agents/toolcall"
@@ -160,6 +161,15 @@ type Config[Resp, CB any] struct {
 	// to Claude. NewRouted rejects it before adapter construction unless the
 	// route supports refusal recovery. See claudeexecutor.WithRefusalNudge.
 	RefusalNudgeMaxRetries int
+
+	// Retry, when set, replaces the executor's retry policy for transient
+	// provider errors (429, 5xx). NewRouted rejects it on the Responses
+	// protocol, whose executor takes no retry policy. Nil keeps
+	// retry.DefaultRetryConfig, which gives up after about 30 seconds of
+	// backoff. A caller whose runs are
+	// costly to repeat sets a longer one, since exhausting the retries
+	// fails the whole run. See retry.RetryConfig.
+	Retry *retry.RetryConfig
 
 	// RefusalFallbackModel, when set, names the logical model a turn refused
 	// by Anthropic's safety classifier is retried on before any nudge; the

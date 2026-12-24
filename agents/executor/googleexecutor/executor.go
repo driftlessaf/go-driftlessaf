@@ -63,6 +63,12 @@ const DefaultMaxTurns = 200
 // ~5% per-call empty rate, which three attempts drives to ~0.01%.
 const maxConsecutiveNudges = 3
 
+// recitationNudge goes with the one retry of a turn Gemini blocked for
+// recitation.
+const recitationNudge = "Your last response was blocked because it recited existing text verbatim. Give it again in " +
+	"your own words: paraphrase and summarise, and do not quote source code or documents verbatim beyond short " +
+	"identifiers, file paths and line numbers."
+
 // DefaultToolCallConcurrency is the default bound on how many of a single
 // turn's tool calls run concurrently. Models routinely emit several
 // independent function calls in one turn (parallel function calling);
@@ -861,6 +867,9 @@ func (e *executor[Request, Response]) runConversation(
 	// bounded by maxConsecutiveNudges. A turn with text or a tool call resets
 	// it, so only a run of unusable turns fails the run.
 	nudges := 0
+	// recited is set while the turn being answered is the one retry of a
+	// response blocked for recitation.
+	recited := false
 
 	// callModel sends req as llmTurn's model call, so the turn's span covers
 	// the call, and records the response's token counts and the answering
@@ -985,10 +994,25 @@ func (e *executor[Request, Response]) runConversation(
 			return zero, nil, true, fmt.Errorf("response blocked by safety filters: %s", candidate.FinishMessage)
 		}
 
+		// A recitation block is about the wording of this one response, so
+		// the turn is asked again once, told to paraphrase. A second block in
+		// a row is the model's answer and fails the run.
 		if candidate.FinishReason == genai.FinishReasonRecitation {
 			clog.WarnContext(ctx, "Gemini blocked response due to recitation concerns",
-				"finish_message", candidate.FinishMessage)
-			return zero, nil, true, fmt.Errorf("response blocked due to recitation: %s", candidate.FinishMessage)
+				"finish_message", candidate.FinishMessage, "retried", recited)
+			if recited {
+				return zero, nil, true, fmt.Errorf("response blocked due to recitation: %s", candidate.FinishMessage)
+			}
+			recited = true
+			retryParts, err := replayLastInput(ctx, genai.Part{Text: recitationNudge})
+			if err != nil {
+				return zero, nil, true, err
+			}
+			return zero, &modelRequest{
+				parts:      retryParts,
+				operation:  "send_recitation_retry",
+				errContext: "failed to send retry message after a recitation block",
+			}, false, nil
 		}
 
 		// countNudge counts this turn as one the executor answers with a
@@ -1075,8 +1099,8 @@ func (e *executor[Request, Response]) runConversation(
 		// branches above.
 		//
 		// Only unset/STOP finish reasons are retried. An explicit blocking reason
-		// (safety, recitation) is a decision, not noise, and must keep failing
-		// immediately rather than burning three more calls to say the same thing.
+		// is a decision, not noise, and must not burn three more calls to say the
+		// same thing; recitation gets its own single retry above.
 		retryDegenerateTurn := func(what string) (*modelRequest, bool, error) {
 			switch candidate.FinishReason {
 			case "", genai.FinishReasonStop:
@@ -1167,6 +1191,7 @@ func (e *executor[Request, Response]) runConversation(
 		}
 		if hasText || len(toolCalls) > 0 {
 			nudges = 0
+			recited = false
 		}
 
 		// If there are tool calls, execute them and send responses
