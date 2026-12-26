@@ -123,7 +123,6 @@ func (c *checkFake) serve(w http.ResponseWriter, r *http.Request) bool {
 // pushed tip and the commit that run pushed.
 func checkHarness(t *testing.T, body string, checks string) (*issueHarness, *steeringFake, *checkFake, string) {
 	t.Helper()
-	t.Setenv("GCE_METADATA_HOST", "127.0.0.1:1")
 	h := newIssueHarness(t)
 	f := &steeringFake{h: h}
 	c := &checkFake{appID: testCheckApp}

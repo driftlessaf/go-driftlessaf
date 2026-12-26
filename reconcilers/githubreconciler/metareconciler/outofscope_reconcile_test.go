@@ -255,7 +255,6 @@ func TestOutOfScopeScopeLabel(t *testing.T) {
 }
 
 func TestOutOfScopeEvidenceCheckReconsidersInvalidatedDecision(t *testing.T) {
-	t.Setenv("GCE_METADATA_HOST", "127.0.0.1:1")
 	tests := []struct {
 		name   string
 		change func(*oosFixture)
@@ -305,7 +304,6 @@ func TestOutOfScopeEvidenceCheckReconsidersInvalidatedDecision(t *testing.T) {
 }
 
 func TestNewScopeWithIncompleteBodyHistoryRunsOnce(t *testing.T) {
-	t.Setenv("GCE_METADATA_HOST", "127.0.0.1:1")
 	fx := newOOSFixture(t)
 	fx.checks = &checkFake{appID: testCheckApp}
 	fx.first(oosFinding)
@@ -321,7 +319,6 @@ func TestNewScopeWithIncompleteBodyHistoryRunsOnce(t *testing.T) {
 }
 
 func TestOutOfScopeEvidenceReadFailureReevaluatesWithoutInvalidatingDecision(t *testing.T) {
-	t.Setenv("GCE_METADATA_HOST", "127.0.0.1:1")
 	fx := newOOSFixture(t)
 	fx.checks = &checkFake{appID: testCheckApp}
 	fx.setReviews(bot(1, oosFinding))
@@ -372,7 +369,6 @@ func TestOutOfScopeEvidenceReadFailureReevaluatesWithoutInvalidatingDecision(t *
 // first, a definitive 404 removes the second, the same review is reconsidered
 // once, and the next identical reconcile dedupes.
 func TestOutOfScopeIndependentEvidenceReadOutcomes(t *testing.T) {
-	t.Setenv("GCE_METADATA_HOST", "127.0.0.1:1")
 	const second = "Please update the README again."
 	fx := newOOSFixture(t)
 	fx.checks = &checkFake{appID: testCheckApp}
@@ -409,7 +405,6 @@ func TestOutOfScopeIndependentEvidenceReadOutcomes(t *testing.T) {
 // TestOutOfScopeLongReviewAttemptDedupes proves a review cut at the display cap
 // still gets per-head attempt dedupe when the evidence check is on.
 func TestOutOfScopeLongReviewAttemptDedupes(t *testing.T) {
-	t.Setenv("GCE_METADATA_HOST", "127.0.0.1:1")
 	long := oosFinding + " " + strings.Repeat("x", 5000)
 	fx := newOOSFixture(t)
 	fx.checks = &checkFake{appID: testCheckApp}
@@ -437,7 +432,6 @@ func (fx *oosFixture) records() int {
 // evidence outage does not suppress a new accepted intent revision, which has
 // no recorded attempt: it reaches evaluation exactly once and then dedupes.
 func TestOutOfScopeEvidenceOutageDoesNotSuppressNewIntent(t *testing.T) {
-	t.Setenv("GCE_METADATA_HOST", "127.0.0.1:1")
 	fx := newOOSFixture(t)
 	fx.checks = &checkFake{appID: testCheckApp}
 	fx.setReviews(bot(1, oosFinding))
@@ -461,7 +455,6 @@ func TestOutOfScopeEvidenceOutageDoesNotSuppressNewIntent(t *testing.T) {
 }
 
 func TestOutOfScopeEvidenceCheckDoesNotWriteAfterConcurrentPRBodyChange(t *testing.T) {
-	t.Setenv("GCE_METADATA_HOST", "127.0.0.1:1")
 	fx := newOOSFixture(t)
 	fx.checks = &checkFake{appID: testCheckApp}
 	fx.setReviews(bot(1, oosFinding))
