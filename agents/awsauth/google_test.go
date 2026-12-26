@@ -523,3 +523,48 @@ func TestGoogleServiceAccountAccessTokenIsBounded(t *testing.T) {
 		t.Fatal("IAM Credentials was called without an access token")
 	}
 }
+
+// TestGoogleSTSErrorSaysWhy checks that a failed exchange names STS's error code
+// or the host that did not answer, and never what STS echoed.
+func TestGoogleSTSErrorSaysWhy(t *testing.T) {
+	const failed = "exchanging Google workload identity with AWS STS failed"
+	for _, tc := range []struct {
+		name, code string
+		status     int
+		want       string
+	}{
+		{name: "refused trust policy", code: "AccessDenied", status: http.StatusForbidden, want: failed + ": AssumeRoleWithWebIdentity returned AccessDenied (HTTP 403)"},
+		{name: "token in the code", code: "eyJhbGciOiJSUzI1NiJ9.sensitive-token", status: http.StatusBadRequest, want: failed + ": AssumeRoleWithWebIdentity returned an unrecognized error (HTTP 400)"},
+		{name: "unreachable", want: failed + ": could not reach "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clearEnvironment(t)
+			metadataServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprint(w, "sensitive-token")
+			}))
+			t.Cleanup(metadataServer.Close)
+			t.Setenv("GCE_METADATA_HOST", strings.TrimPrefix(metadataServer.URL, "http://"))
+			stsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/xml")
+				w.WriteHeader(tc.status)
+				fmt.Fprintf(w, "<ErrorResponse><Error><Code>%s</Code><Message>sensitive-token</Message></Error></ErrorResponse>", tc.code)
+			}))
+			t.Cleanup(stsServer.Close)
+			want := tc.want
+			if tc.status == 0 {
+				stsServer.Close()
+				want += strings.TrimPrefix(stsServer.URL, "http://")
+			}
+			t.Setenv("AWS_ENDPOINT_URL_STS", stsServer.URL)
+			t.Setenv("AWS_MAX_ATTEMPTS", "1")
+			cfg, err := (Config{Region: "us-east-1", Google: GoogleConfig{RoleARN: googleTestRole, Audience: "audience"}}).LoadAWSConfig(t.Context())
+			if err == nil {
+				_, err = cfg.Credentials.Retrieve(t.Context())
+			}
+			// The credentials cache adds its own prefix.
+			if err == nil || !strings.HasSuffix(err.Error(), want) || strings.Contains(err.Error(), "sensitive-token") {
+				t.Errorf("error: got = %v, wanted a suffix of %q and no token", err, want)
+			}
+		})
+	}
+}

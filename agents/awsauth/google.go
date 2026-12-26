@@ -21,6 +21,8 @@ import (
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials/stscreds"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
+	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	httpmetrics "github.com/chainguard-dev/terraform-infra-common/pkg/httpmetrics"
 	"golang.org/x/oauth2"
 	"google.golang.org/api/googleapi"
@@ -167,11 +169,35 @@ func (p *googleProvider) Retrieve(ctx context.Context) (aws.Credentials, error) 
 		if ctx.Err() != nil {
 			return aws.Credentials{}, ctx.Err()
 		}
-		// STS response messages can echo submitted identity tokens. Preserve a stable
-		// operation label without propagating response bodies into application logs.
-		return aws.Credentials{}, errors.New("exchanging Google workload identity with AWS STS failed")
+		return aws.Credentials{}, stsExchangeError(err)
 	}
 	return credentials, nil
+}
+
+// stsErrorCode matches the codes STS documents, such as AccessDenied. A Google
+// identity token has digits, so it cannot pass as one.
+var stsErrorCode = regexp.MustCompile(`^[A-Za-z][A-Za-z.]{0,63}$`)
+
+// stsExchangeError says why STS did not exchange the token: its error code and
+// HTTP status, or the host that did not answer. It omits err and STS's message,
+// because STS response messages can echo submitted identity tokens.
+func stsExchangeError(err error) error {
+	const failed = "exchanging Google workload identity with AWS STS failed"
+	// The SDK also reports a request that got no answer as a ResponseError, with
+	// status 0, so look for the connection's error first.
+	if urlErr, ok := errors.AsType[*url.Error](err); ok {
+		if u, parseErr := url.Parse(urlErr.URL); parseErr == nil && u.Host != "" {
+			return fmt.Errorf("%s: could not reach %s", failed, u.Host)
+		}
+	}
+	if response, ok := errors.AsType[*smithyhttp.ResponseError](err); ok {
+		code := "an unrecognized error"
+		if apiErr, ok := errors.AsType[smithy.APIError](err); ok && stsErrorCode.MatchString(apiErr.ErrorCode()) {
+			code = apiErr.ErrorCode()
+		}
+		return fmt.Errorf("%s: AssumeRoleWithWebIdentity returned %s (HTTP %d)", failed, code, response.HTTPStatusCode())
+	}
+	return errors.New(failed)
 }
 
 // metadataAccessToken fetches the metadata server's access token. Refreshes
