@@ -23,20 +23,25 @@ func TestWorkQueue(t *testing.T) {
 	ctor := func(limit int) workqueue.Interface {
 		return NewWorkQueue(limit)
 	}
+	fakeTime := conformance.WithFakeTime()
 
-	conformance.TestSemantics(t, ctor)
+	conformance.TestSemantics(t, ctor, fakeTime)
 
-	conformance.TestConcurrency(t, ctor)
+	t.Run("concurrency", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			conformance.TestConcurrency(t, ctor)
+		})
+	})
 
 	conformance.TestOwner(t, func(identity string) workqueue.Interface {
 		return NewWorkQueue(1, WithIdentity(identity))
 	})
 
-	conformance.TestMaxRetry(t, ctor)
+	conformance.TestMaxRetry(t, ctor, fakeTime)
 
-	conformance.TestRefundAttempt(t, ctor)
+	conformance.TestRefundAttempt(t, ctor, fakeTime)
 
-	conformance.TestBackoffDelay(t, ctor)
+	conformance.TestBackoffDelay(t, ctor, fakeTime)
 
 	conformance.TestTenantFairness(t, func(limit int, tenant workqueue.TenantFunc) workqueue.Interface {
 		return NewWorkQueue(limit, WithTenant(tenant))

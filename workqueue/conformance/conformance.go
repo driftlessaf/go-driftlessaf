@@ -56,32 +56,35 @@ type conformanceTester struct {
 	t           *testing.T
 	ctor        func(int) workqueue.Interface
 	concurrency int
+	run         func(*testing.T, func(*testing.T))
 }
 
 func (ct *conformanceTester) scenario(name string, f func(context.Context, *testing.T, workqueue.Interface)) {
 	ct.t.Run(name, func(t *testing.T) {
-		wq := ct.ctor(ct.concurrency)
-		if wq == nil {
-			t.Fatal("NewWorkQueue returned nil")
-		}
-		// For conformance, we always expect the queue to start empty, but drain
-		// it because a durable queue will bleed across tests.
-		if err := drain(t, wq); err != nil {
-			t.Fatalf("Drain failed: %v", err)
-		}
-
-		_, _ = checkQueue(t, wq, ExpectedState{})
-
-		t.Cleanup(func() {
+		ct.run(t, func(t *testing.T) {
+			wq := ct.ctor(ct.concurrency)
+			if wq == nil {
+				t.Fatal("NewWorkQueue returned nil")
+			}
+			// For conformance, we always expect the queue to start empty, but drain
+			// it because a durable queue will bleed across tests.
 			if err := drain(t, wq); err != nil {
 				t.Fatalf("Drain failed: %v", err)
 			}
 
-			// Ensure we return to an empty queue.
 			_, _ = checkQueue(t, wq, ExpectedState{})
-		})
 
-		f(t.Context(), t, wq)
+			t.Cleanup(func() {
+				if err := drain(t, wq); err != nil {
+					t.Fatalf("Drain failed: %v", err)
+				}
+
+				// Ensure we return to an empty queue.
+				_, _ = checkQueue(t, wq, ExpectedState{})
+			})
+
+			f(t.Context(), t, wq)
+		})
 	})
 }
 
@@ -120,12 +123,8 @@ func TestOwner(t *testing.T, ctor func(string) workqueue.Interface) {
 	}
 }
 
-func TestSemantics(t *testing.T, ctor func(int) workqueue.Interface) {
-	ct := &conformanceTester{
-		t:           t,
-		ctor:        ctor,
-		concurrency: 5,
-	}
+func TestSemantics(t *testing.T, ctor func(int) workqueue.Interface, opts ...Option) {
+	ct := newConformanceTester(t, ctor, 5, opts)
 
 	// Use this, which the implementations can adjust to a suitable delay.
 	delay := workqueue.BackoffPeriod
@@ -1108,12 +1107,8 @@ func TestSemantics(t *testing.T, ctor func(int) workqueue.Interface) {
 // TestBackoffDelay verifies the Options.BackoffDelay failure-retry primitive:
 // it defers a requeued key by the given duration, preserves the attempt count
 // (unlike Options.Delay, which resets it), and applies regardless of priority.
-func TestBackoffDelay(t *testing.T, ctor func(int) workqueue.Interface) {
-	ct := &conformanceTester{
-		t:           t,
-		ctor:        ctor,
-		concurrency: 5,
-	}
+func TestBackoffDelay(t *testing.T, ctor func(int) workqueue.Interface, opts ...Option) {
+	ct := newConformanceTester(t, ctor, 5, opts)
 
 	delay := workqueue.BackoffPeriod
 
@@ -1369,12 +1364,8 @@ func drainContext(ctx context.Context, wq workqueue.Interface) error {
 }
 
 // TestMaxRetry tests the max retry functionality with Fail method
-func TestMaxRetry(t *testing.T, ctor func(int) workqueue.Interface) {
-	ct := &conformanceTester{
-		t:           t,
-		ctor:        ctor,
-		concurrency: 5,
-	}
+func TestMaxRetry(t *testing.T, ctor func(int) workqueue.Interface, opts ...Option) {
+	ct := newConformanceTester(t, ctor, 5, opts)
 
 	// Use this, which the implementations can adjust to a suitable delay.
 	delay := workqueue.BackoffPeriod

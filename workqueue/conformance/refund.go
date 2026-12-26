@@ -15,8 +15,8 @@ import (
 
 // TestRefundAttempt checks that a refund preserves earlier failures and
 // allows the interrupted attempt to run again with the same attempt number.
-func TestRefundAttempt(t *testing.T, ctor func(int) workqueue.Interface) {
-	ct := &conformanceTester{t: t, ctor: ctor, concurrency: 1}
+func TestRefundAttempt(t *testing.T, ctor func(int) workqueue.Interface, opts ...Option) {
+	ct := newConformanceTester(t, ctor, 1, opts)
 	for _, tt := range []struct {
 		name          string
 		priorFailures int
