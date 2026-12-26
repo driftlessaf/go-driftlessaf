@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/sts"
 	httpmetrics "github.com/chainguard-dev/terraform-infra-common/pkg/httpmetrics"
 	"github.com/google/go-cmp/cmp"
 	"google.golang.org/api/iamcredentials/v1"
@@ -197,6 +199,59 @@ func TestGoogleCredentialRefresh(t *testing.T) {
 			failure.flag.Store(false)
 			if _, err := cache.Retrieve(t.Context()); err != nil {
 				t.Fatalf("failure was latched: %v", err)
+			}
+		})
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// TestGoogleFIPSEndpoint checks which STS host the ID token is exchanged at,
+// and that the choice does not reach clients built from the loaded config.
+func TestGoogleFIPSEndpoint(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		fips bool
+		want string
+	}{
+		{name: "default", want: "sts.us-east-2.amazonaws.com"},
+		{name: "FIPS", fips: true, want: "sts-fips.us-east-2.amazonaws.com"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			clearEnvironment(t)
+			t.Setenv("AWS_USE_FIPS_ENDPOINT", "")
+			t.Setenv("AWS_CONFIG_FILE", filepath.Join(t.TempDir(), "config"))
+			metadataServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprint(w, "identity")
+			}))
+			t.Cleanup(metadataServer.Close)
+			t.Setenv("GCE_METADATA_HOST", strings.TrimPrefix(metadataServer.URL, "http://"))
+			var hosts []string
+			previous := stsOptions
+			stsOptions = []func(*sts.Options){func(o *sts.Options) {
+				o.HTTPClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					hosts = append(hosts, r.URL.Host)
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": {"text/xml"}},
+						Body:       io.NopCloser(strings.NewReader(fmt.Sprintf(`<AssumeRoleWithWebIdentityResponse><AssumeRoleWithWebIdentityResult><Credentials><AccessKeyId>key</AccessKeyId><SecretAccessKey>secret</SecretAccessKey><SessionToken>session</SessionToken><Expiration>%s</Expiration></Credentials></AssumeRoleWithWebIdentityResult></AssumeRoleWithWebIdentityResponse>`, time.Now().Add(time.Hour).UTC().Format(time.RFC3339)))),
+						Request:    r,
+					}, nil
+				})}
+			}}
+			t.Cleanup(func() { stsOptions = previous })
+
+			cfg, err := (Config{Region: "us-east-2", Google: GoogleConfig{RoleARN: googleTestRole, Audience: "aud", FIPSEndpoint: tt.fips}}).LoadAWSConfig(t.Context())
+			if err != nil {
+				t.Fatalf("LoadAWSConfig(): got error %v, want nil", err)
+			}
+			if diff := cmp.Diff([]string{tt.want}, hosts); diff != "" {
+				t.Errorf("STS hosts called (-want +got):\n%s", diff)
+			}
+			if got := sts.NewFromConfig(cfg).Options().EndpointOptions.UseFIPSEndpoint; got == aws.FIPSEndpointStateEnabled {
+				t.Errorf("FIPS endpoint state of a client built from the config: got = %v, want not enabled", got)
 			}
 		})
 	}

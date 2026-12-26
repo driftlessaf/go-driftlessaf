@@ -77,7 +77,11 @@ func (cfg Config) loadGoogleConfig(ctx context.Context) (aws.Config, error) {
 	if err != nil {
 		return aws.Config{}, errors.New("loading Google workload AWS configuration failed")
 	}
-	provider := &googleProvider{config: cfg.Google, client: sts.NewFromConfig(awsCfg)}
+	var stsOpts []func(*sts.Options)
+	if cfg.Google.FIPSEndpoint {
+		stsOpts = append(stsOpts, func(o *sts.Options) { o.EndpointOptions.UseFIPSEndpoint = aws.FIPSEndpointStateEnabled })
+	}
+	provider := &googleProvider{config: cfg.Google, client: sts.NewFromConfig(awsCfg, append(stsOpts, stsOptions...)...)}
 	if cfg.Google.ServiceAccount != "" {
 		// httpmetrics may wrap http.DefaultTransport; clone the inner transport when it can.
 		inner, ok := httpmetrics.ExtractInnerTransport(http.DefaultTransport).(*http.Transport)
@@ -110,6 +114,10 @@ func (cfg Config) loadGoogleConfig(ctx context.Context) (aws.Config, error) {
 
 // iamCredentialsOptions lets tests point the IAM Credentials client at a fake.
 var iamCredentialsOptions []option.ClientOption
+
+// stsOptions lets tests capture the STS client's requests. A fake server's URL
+// cannot stand in for the FIPS endpoint: the SDK refuses the two together.
+var stsOptions []func(*sts.Options)
 
 type googleProvider struct {
 	config GoogleConfig

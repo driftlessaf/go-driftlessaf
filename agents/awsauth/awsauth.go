@@ -61,6 +61,14 @@ type GoogleConfig struct {
 	// the runtime service account needs iam.serviceAccounts.getOpenIdToken on
 	// this account. Anyone who can mint this account's ID token can assume RoleARN.
 	ServiceAccount string
+	// FIPSEndpoint exchanges the ID token at the region's STS FIPS endpoint
+	// (sts-fips.<region>.amazonaws.com). It covers that exchange only: clients
+	// built from the loaded aws.Config choose their own endpoints. AWS serves
+	// FIPS endpoints in some regions only
+	// (https://aws.amazon.com/compliance/fips/); elsewhere the exchange fails.
+	// False leaves the endpoint to the SDK's own settings, such as
+	// AWS_USE_FIPS_ENDPOINT.
+	FIPSEndpoint bool
 }
 
 type environment struct {
