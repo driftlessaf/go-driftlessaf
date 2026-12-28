@@ -53,7 +53,7 @@ func TestLeases(t *testing.T, lease time.Duration, ctor func(identity string) wo
 
 	lt.scenario("an abandoned key is orphaned and another dispatcher recovers it", func(ctx context.Context, t *testing.T) {
 		a := lt.queue(t, "a")
-		lt.abandon(ctx, t, a, "foo")
+		lt.abandon(ctx, t, a)
 
 		b := lt.queue(t, "b")
 		if err := lt.waitOrphaned(t, b, "foo").Requeue(ctx); err != nil {
@@ -80,7 +80,7 @@ func TestLeases(t *testing.T, lease time.Duration, ctor func(identity string) wo
 
 	lt.scenario("a floored requeue of an orphan keeps its attempts in a queued copy", func(ctx context.Context, t *testing.T) {
 		a := lt.queue(t, "a")
-		lt.abandon(ctx, t, a, "foo")
+		lt.abandon(ctx, t, a)
 
 		// A producer enqueues the key while its owner is dying, so a queued
 		// copy with no attempts waits behind the orphan.
@@ -111,7 +111,7 @@ func TestLeases(t *testing.T, lease time.Duration, ctor func(identity string) wo
 
 	lt.scenario("a dispatcher that lost a key cannot settle it", func(ctx context.Context, t *testing.T) {
 		a := lt.queue(t, "a")
-		stale := lt.abandon(ctx, t, a, "foo")
+		stale := lt.abandon(ctx, t, a)
 
 		b := lt.queue(t, "b")
 		owned := lt.recover(ctx, t, b, "foo")
@@ -168,7 +168,7 @@ func TestLeases(t *testing.T, lease time.Duration, ctor func(identity string) wo
 
 	lt.scenario("a stale view of a recovered key cannot requeue or dead-letter it", func(ctx context.Context, t *testing.T) {
 		a := lt.queue(t, "a")
-		lt.abandon(ctx, t, a, "foo")
+		lt.abandon(ctx, t, a)
 
 		b := lt.queue(t, "b")
 		observed := lt.waitOrphaned(t, b, "foo")
@@ -326,10 +326,11 @@ func (lt *leaseTester) start(ctx context.Context, t *testing.T, wq workqueue.Int
 	return nil
 }
 
-// abandon starts key and then stops its owner, as a dispatcher that dies
+// abandon starts "foo" and then stops its owner, as a dispatcher that dies
 // mid-run would, and returns the abandoned owner's handle.
-func (lt *leaseTester) abandon(ctx context.Context, t *testing.T, wq workqueue.Interface, key string) workqueue.OwnedInProgressKey {
+func (lt *leaseTester) abandon(ctx context.Context, t *testing.T, wq workqueue.Interface) workqueue.OwnedInProgressKey {
 	t.Helper()
+	const key = "foo"
 	startCtx, stop := context.WithCancel(ctx)
 	owned := lt.start(ctx, t, wq, startCtx, key)
 	stop()
