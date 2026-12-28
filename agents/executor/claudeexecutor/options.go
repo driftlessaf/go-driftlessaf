@@ -328,6 +328,9 @@ func WithContextBudget[Request promptbuilder.Bindable, Response any](budget Cont
 		if budget.LowWaterTokens < 0 || budget.LowWaterTokens > budget.Tokens {
 			return fmt.Errorf("context budget low-water tokens must be between 0 and the %d-token budget, got %d", budget.Tokens, budget.LowWaterTokens)
 		}
+		if budget.StubOverTokens < 0 || budget.StubOverTokens > budget.Tokens {
+			return fmt.Errorf("context budget stub-over tokens must be between 0 and the %d-token budget, got %d", budget.Tokens, budget.StubOverTokens)
+		}
 		if budget.Tokens == 0 {
 			e.contextBudget = nil
 			return nil

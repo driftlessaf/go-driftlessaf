@@ -291,6 +291,7 @@ func TestCompactToBudget(t *testing.T) {
 		protectedTool string
 		wantReduced   []string
 		wantRecent    int
+		wantStubbed   int
 	}{{
 		name:   "no provider count yet",
 		budget: ContextBudget{Tokens: 1000},
@@ -327,6 +328,22 @@ func TestCompactToBudget(t *testing.T) {
 	}, {
 		name:        "without a low-water mark the window stays whole",
 		budget:      ContextBudget{Tokens: 502_000, KeepRecentTurns: 3},
+		anchor:      anchored,
+		wantReduced: []string{"a", "b"},
+	}, {
+		name:        "no stubs while shortening gets under the stub mark",
+		budget:      ContextBudget{Tokens: 502_000, StubOverTokens: 501_600, KeepRecentTurns: 3},
+		anchor:      anchored,
+		wantReduced: []string{"a", "b"},
+	}, {
+		name:        "stubs once shortening cannot get under the stub mark",
+		budget:      ContextBudget{Tokens: 502_000, StubOverTokens: 497_500, KeepRecentTurns: 3},
+		anchor:      anchored,
+		wantReduced: []string{"a", "b"},
+		wantStubbed: 2,
+	}, {
+		name:        "no stubs that would remove less than Tokens - StubOverTokens",
+		budget:      ContextBudget{Tokens: 502_000, StubOverTokens: 490_000, KeepRecentTurns: 3},
 		anchor:      anchored,
 		wantReduced: []string{"a", "b"},
 	}} {
@@ -378,6 +395,9 @@ func TestCompactToBudget(t *testing.T) {
 			c := compactions[0]
 			if c.Turn != 7 || c.ReducedResults != len(tc.wantReduced) || c.RecentResults != tc.wantRecent || c.SavedBytes <= 0 {
 				t.Errorf("compaction: got = %+v, want turn 7, %d results, %d recent and a saving", c, len(tc.wantReduced), tc.wantRecent)
+			}
+			if c.StubbedResults != tc.wantStubbed {
+				t.Errorf("StubbedResults: got = %d, want = %d", c.StubbedResults, tc.wantStubbed)
 			}
 			if want := tc.anchor.tokens - c.SavedBytes/contextCreditBytesPerToken; got.tokens != want || got.messages != tc.anchor.messages {
 				t.Errorf("anchor: got = %+v, want %d tokens at the same message", got, want)
@@ -459,6 +479,15 @@ func TestTailRepin(t *testing.T) {
 		rest:      pinned(12),
 		want:      []tailPosition{at(10), at(12)},
 	}, {
+		name:      "a compaction that rewrites the pin moves it and marks the tail",
+		limit:     tailBreakpointLimit,
+		pin:       pinned(7),
+		compacted: true,
+		first:     at(2),
+		rest:      pinned(10),
+		want:      []tailPosition{at(9), at(12)},
+		wantPin:   pinned(9),
+	}, {
 		name:  "one tail marker is left where it is",
 		limit: 1,
 		first: at(2),
@@ -483,6 +512,72 @@ func TestTailRepin(t *testing.T) {
 			}
 			if diff := cmp.Diff(tc.wantPin, tb.pin, cmp.AllowUnexported(tailPosition{})); diff != "" {
 				t.Errorf("pin (-want, +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestStubbedToolResult pins which results a stub replaces and what it keeps.
+func TestStubbedToolResult(t *testing.T) {
+	t.Parallel()
+
+	result := func(text string) *anthropic.ToolResultBlockParam {
+		return budgetTurn("a", "read_file", map[string]any{}, text)[1].Content[0].OfToolResult
+	}
+	text := func(tr *anthropic.ToolResultBlockParam) string {
+		s, _ := toolResultText(tr)
+		return s
+	}
+	big := bigResult(3 * minReducibleBytes)
+	shortened, _, ok := reducedToolResult(result(big), "read_file")
+	if !ok {
+		t.Fatal("reducedToolResult: got = false, want a shortened result")
+	}
+	stub, _, ok := stubbedToolResult(result(big), "read_file")
+	if !ok {
+		t.Fatal("stubbedToolResult: got = false, want a stub")
+	}
+	failed := result(big)
+	failed.IsError = anthropic.Bool(true)
+
+	for _, tc := range []struct {
+		name         string
+		in           *anthropic.ToolResultBlockParam
+		wantOriginal int
+	}{
+		{name: "whole result", in: result(big), wantOriginal: len(big)},
+		{name: "result too small to shorten", in: result(bigResult(1000)), wantOriginal: len(bigResult(1000))},
+		{name: "shortened result keeps its original size", in: shortened, wantOriginal: len(big)},
+		{name: "result about as small as a stub", in: result(bigResult(100))},
+		{name: "error result", in: failed},
+		{name: "error key", in: result(`{"error":"` + strings.Repeat("x", 1000) + `"}`)},
+		{name: "stub", in: stub},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			before := text(tc.in)
+			got, saved, ok := stubbedToolResult(tc.in, "read_file")
+			if text(tc.in) != before {
+				t.Error("stubbedToolResult changed its input")
+			}
+			if want := tc.wantOriginal > 0; ok != want {
+				t.Fatalf("ok: got = %v, want = %v", ok, want)
+			}
+			if !ok {
+				return
+			}
+			if want := len(before) - len(text(got)); saved != want || saved <= 0 {
+				t.Errorf("saved: got = %d, want = %d and positive", saved, want)
+			}
+			var s stubResult
+			if err := json.Unmarshal([]byte(text(got)), &s); err != nil {
+				t.Fatal(err)
+			}
+			if !s.ExecutorReduced || !s.Stub || s.Tool != "read_file" || s.ToolUseID != "a" || s.OriginalBytes != tc.wantOriginal {
+				t.Errorf("stub: got = %+v, want read_file, id a and %d original bytes", s, tc.wantOriginal)
+			}
+			if _, _, again := reducedToolResult(got, "read_file"); again {
+				t.Error("a stub was shortened again")
 			}
 		})
 	}

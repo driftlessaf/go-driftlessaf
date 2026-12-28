@@ -187,6 +187,20 @@ func (tb *tailBreakpoints) repin(messages []anthropic.MessageParam, first tailPo
 		ok = false
 	}
 	tb.compacted = true
+	if tb.pin != nil && !read.before(unchanged) {
+		// The compaction rewrote the pinned entry itself, so nothing past the
+		// static prefix can be read. Marking the last block before rest
+		// leaves the entry the next compaction reads.
+		write := tail
+		if rest != nil {
+			if p, ok := lastCacheableBefore(messages, *rest); ok {
+				write = p
+			}
+		}
+		tb.mark(messages, write, tail)
+		tb.pin = &write
+		return
+	}
 	if !ok || !read.before(unchanged) {
 		return
 	}
@@ -201,14 +215,23 @@ func (tb *tailBreakpoints) repin(messages []anthropic.MessageParam, first tailPo
 			write, pin = p, p
 		}
 	}
+	tb.mark(messages, read, write)
+	tb.pin = &pin
+}
+
+// mark replaces the tail markers with markers on the two given blocks, in
+// conversation order.
+func (tb *tailBreakpoints) mark(messages []anthropic.MessageParam, first, second tailPosition) {
 	for _, old := range tb.positions {
 		*blockCacheControl(&messages[old.message].Content[old.block]) = anthropic.CacheControlEphemeralParam{}
 	}
-	tb.positions = []tailPosition{read, write}
+	tb.positions = []tailPosition{first, second}
+	if first == second {
+		tb.positions = tb.positions[:1]
+	}
 	for _, pos := range tb.positions {
 		*blockCacheControl(&messages[pos.message].Content[pos.block]) = cacheMarker(tb.ttl)
 	}
-	tb.pin = &pin
 }
 
 // lastUserTail returns the last cacheable block of the newest user message

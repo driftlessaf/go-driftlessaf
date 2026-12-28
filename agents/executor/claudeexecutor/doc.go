@@ -255,6 +255,15 @@ SPDX-License-Identifier: Apache-2.0
 // increments the pseudo-tool counter context_budget_compaction and calls
 // ContextBudget.OnCompact.
 //
+// ContextBudget.StubOverTokens covers runs whose shortened results alone fill
+// the budget. When shortening would leave the estimate over that mark, a
+// compaction replaces the results older than the keep window with stubs that
+// name the call to repeat, including results already shortened and results too
+// small to shorten. That rewrites blocks the previous compaction left in the
+// cache, so the request reads only what comes before them. Its two tail
+// markers go onto the last block before the first result a later compaction
+// could shorten and onto the newest message, and both are written.
+//
 // # Extended Thinking
 //
 // Extended thinking allows Claude to show its internal reasoning process before

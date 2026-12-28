@@ -41,6 +41,18 @@ type ContextBudget struct {
 	// The newest turn's results are always whole: the model has not read
 	// them yet.
 	KeepRecentTurns int
+	// StubOverTokens, when positive, is the estimate above which shortening
+	// is not enough. When shortening every result before the keep window
+	// would leave the request over it, those results are replaced by stubs
+	// that only name the call to repeat, including results already shortened
+	// and results too small to shorten. Without it a long run settles just
+	// over Tokens: its shortened results alone fill the budget, and each
+	// later compaction removes little.
+	//
+	// Stubs are written only when they are credited with removing at least
+	// Tokens - StubOverTokens, so the next compaction is that far away. Zero
+	// is off. It must not exceed Tokens.
+	StubOverTokens int64
 	// Protect, when set, reports the tool calls whose results are never
 	// shortened, by tool name and JSON input. The submit and suspend tools
 	// are always protected.
@@ -61,6 +73,8 @@ type ContextCompaction struct {
 	// RecentResults is how many of them were results of the
 	// ContextBudget.KeepRecentTurns turns.
 	RecentResults int
+	// StubbedResults is how many of them were replaced by a stub.
+	StubbedResults int
 	// SavedBytes is how many bytes of tool result text were removed.
 	SavedBytes int64
 }
@@ -117,6 +131,29 @@ type compactionPlan struct {
 	// unread are the results of the newest assistant turn. No compaction
 	// shortens them until the model has answered them.
 	unread []plannedReduction
+	// beforeWindow are all the unprotected results before the keep window,
+	// whether or not older lists them. withStubs builds their stubs.
+	beforeWindow []stubCandidate
+}
+
+// stubCandidate is a result of the named tool that a stub may replace.
+type stubCandidate struct {
+	at     tailPosition
+	result *anthropic.ToolResultBlockParam
+	tool   string
+}
+
+// withStubs returns p with stubs in place of the shortened copies of the
+// results before the keep window. Building them parses every such result, so
+// it is called only once shortening is known not to be enough.
+func (p compactionPlan) withStubs() compactionPlan {
+	p.older = nil
+	for _, c := range p.beforeWindow {
+		if nb, saved, ok := stubbedToolResult(c.result, c.tool); ok {
+			p.older = append(p.older, plannedReduction{at: c.at, result: nb, saved: saved})
+		}
+	}
+	return p
 }
 
 // planCompaction lists every tool result a compaction of messages could
@@ -178,11 +215,15 @@ func planCompaction(messages []anthropic.MessageParam, keepRecentTurns int, prot
 			if err != nil || protect(use.Name, input) {
 				continue
 			}
+			at := tailPosition{message: i, block: b}
+			if i < cut {
+				plan.beforeWindow = append(plan.beforeWindow, stubCandidate{at: at, result: tr, tool: use.Name})
+			}
 			nb, saved, ok := reducedToolResult(tr, use.Name)
 			if !ok {
 				continue
 			}
-			r := plannedReduction{at: tailPosition{message: i, block: b}, result: nb, saved: saved}
+			r := plannedReduction{at: at, result: nb, saved: saved}
 			switch {
 			case i < cut:
 				plan.older = append(plan.older, r)
@@ -203,6 +244,12 @@ func (p compactionPlan) reach() int64 {
 		saved += int64(r.saved)
 	}
 	return saved / contextCreditBytesPerToken
+}
+
+// olderReach is the most tokens a compaction of p can be credited with
+// removing without touching the keep window.
+func (p compactionPlan) olderReach() int64 {
+	return compactionPlan{older: p.older}.reach()
 }
 
 // take returns the reductions a compaction applies to remove excess tokens,
@@ -247,9 +294,12 @@ func (p compactionPlan) take(excess int64) (taken []plannedReduction, recent int
 // its unread results keep over the mark loses its older results and keeps its
 // window.
 //
-// Shortened results are not eligible again, so every compaction rewrites
-// only blocks after the ones the previous compaction left whole.
-// tailBreakpoints.repin keeps the prompt cache before them readable.
+// Shortened results are not eligible to be shortened again, so every such
+// compaction rewrites only blocks after the ones the previous compaction left
+// whole. tailBreakpoints.repin keeps the prompt cache before them readable.
+// A compaction that writes stubs (ContextBudget.StubOverTokens) goes back
+// over the shortened results, which writes the conversation to the cache once
+// more.
 //
 // A conversation with no answered request has no provider count to estimate
 // from, and is not compacted: its bytes alone overstate the prompt by up to
@@ -266,6 +316,12 @@ func (e *executor[Request, Response]) compactToBudget(ctx context.Context, turn 
 	plan := planCompaction(params.Messages, budget.KeepRecentTurns, func(tool string, input json.RawMessage) bool {
 		return protectedResult(tool) || (budget.Protect != nil && budget.Protect(tool, input))
 	})
+	stubbed := 0
+	if over := budget.StubOverTokens; over > 0 && estimated-plan.olderReach() > over {
+		if stubs := plan.withStubs(); stubs.olderReach() >= max(budget.Tokens-over, 1) {
+			plan, stubbed = stubs, len(stubs.older)
+		}
+	}
 	excess := estimated - cmp.Or(budget.LowWaterTokens, budget.Tokens)
 	// Results the model has not read cannot be shortened on this request and
 	// can on the next. When they are all that keeps this request over the
@@ -299,9 +355,10 @@ func (e *executor[Request, Response]) compactToBudget(ctx context.Context, turn 
 		"estimated_tokens", estimated,
 		"reduced_results", len(taken),
 		"recent_results", recent,
+		"stubbed_results", stubbed,
 		"saved_bytes", saved)
 	if budget.OnCompact != nil {
-		budget.OnCompact(ContextCompaction{Turn: turn, EstimatedTokens: estimated, ReducedResults: len(taken), RecentResults: recent, SavedBytes: saved})
+		budget.OnCompact(ContextCompaction{Turn: turn, EstimatedTokens: estimated, ReducedResults: len(taken), RecentResults: recent, StubbedResults: stubbed, SavedBytes: saved})
 	}
 	// Without the credit, a turn that fails before the provider counts the
 	// compacted request would estimate the next one as if nothing had been

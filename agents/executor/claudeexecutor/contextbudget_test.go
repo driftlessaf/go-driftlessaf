@@ -603,6 +603,79 @@ func TestContextBudgetMissingUsage(t *testing.T) {
 	}
 }
 
+// stubbed reports whether body carries toolUseID's result as a stub.
+func stubbed(body []byte, toolUseID string) bool {
+	return bytes.Contains(body, fmt.Appendf(nil, `\"stub\":true,\"tool\":\"list_commits\",\"tool_use_id\":\"%s\"`, toolUseID))
+}
+
+// TestContextBudgetStubs drives a run whose results are each too small to
+// shorten. Shortening cannot hold it, so without stubs the prompt passes the
+// budget and stays over it. With them it stays under for the whole run, and
+// compactions stay rare.
+func TestContextBudgetStubs(t *testing.T) {
+	t.Parallel()
+
+	const (
+		toolTurns = 70
+		budget    = 40_000
+		lowWater  = 27_000
+		stubOver  = 34_000
+		keep      = 4
+	)
+	smallPages := func(int) int { return 3000 }
+	run := func(stubOver int64) ([][]byte, []claudeexecutor.ContextCompaction) {
+		var compactions []claudeexecutor.ContextCompaction
+		bodies := contextRun(t, toolTurns, smallPages, claudeexecutor.WithContextBudget[errCapRequest, errCapResponse](claudeexecutor.ContextBudget{
+			Tokens:          budget,
+			LowWaterTokens:  lowWater,
+			KeepRecentTurns: keep,
+			StubOverTokens:  stubOver,
+			OnCompact:       func(c claudeexecutor.ContextCompaction) { compactions = append(compactions, c) },
+		}))
+		return bodies, compactions
+	}
+
+	without, _ := run(0)
+	if got := contextTokens(without[toolTurns]); got <= budget {
+		t.Fatalf("last request without stubs: got = %d tokens, want over the %d budget for the test to mean anything", got, budget)
+	}
+
+	bodies, compactions := run(stubOver)
+	for i, body := range bodies {
+		if got := contextTokens(body); got > budget {
+			t.Errorf("request %d: got = %d tokens, want at most the %d budget", i+1, got, budget)
+		}
+	}
+	if n := len(compactions); n == 0 || n > 3 {
+		t.Fatalf("compactions: got = %d, want between 1 and 3 over %d turns", n, toolTurns)
+	}
+	for _, c := range compactions {
+		body := bodies[c.Turn]
+		if c.StubbedResults == 0 || c.RecentResults != 0 {
+			t.Errorf("compaction %+v: want only stubs, with the keep window whole", c)
+		}
+		// Request Turn delivers toolu_Turn unread; the keep window is the
+		// keep turns before it.
+		for n := 1; n <= c.Turn; n++ {
+			if got, want := stubbed(body, fmt.Sprintf("toolu_%d", n)), n < c.Turn-keep; got != want {
+				t.Errorf("request %d: toolu_%d stubbed: got = %v, want = %v", c.Turn+1, n, got, want)
+			}
+		}
+	}
+	// Between compactions every request only appends to the one before it.
+	compactedAt := compactionsByRequest(compactions)
+	var cache promptCache
+	for i, body := range bodies {
+		read := cache.send(t, body)
+		if _, ok := compactedAt[i]; i == 0 || ok {
+			continue
+		}
+		if want := len(cacheNeutralMessages(t, bodies[i-1])) - 1; read < want-2 {
+			t.Errorf("request %d: read the cache through message %d, want at least %d", i+1, read, want-2)
+		}
+	}
+}
+
 // TestContextBudgetRejectsInvalid pins the option's validation.
 func TestContextBudgetRejectsInvalid(t *testing.T) {
 	t.Parallel()
@@ -627,6 +700,14 @@ func TestContextBudgetRejectsInvalid(t *testing.T) {
 		name:    "low-water mark over the budget",
 		budget:  claudeexecutor.ContextBudget{Tokens: 10, LowWaterTokens: 11},
 		wantErr: "context budget low-water tokens must be between 0 and the 10-token budget",
+	}, {
+		name:    "negative stub mark",
+		budget:  claudeexecutor.ContextBudget{Tokens: 10, StubOverTokens: -1},
+		wantErr: "context budget stub-over tokens must be between 0 and the 10-token budget",
+	}, {
+		name:    "stub mark over the budget",
+		budget:  claudeexecutor.ContextBudget{Tokens: 10, StubOverTokens: 11},
+		wantErr: "context budget stub-over tokens must be between 0 and the 10-token budget",
 	}, {
 		name:    "low-water mark without a budget",
 		budget:  claudeexecutor.ContextBudget{LowWaterTokens: 5},

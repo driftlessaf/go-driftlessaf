@@ -177,6 +177,69 @@ func reducedToolResult(tr *anthropic.ToolResultBlockParam, name string) (_ *anth
 	return &nb, len(text) - len(replacement), true
 }
 
+// minStubbableBytes keeps results whole that are about as small as the stub
+// that would replace them.
+const minStubbableBytes = 512
+
+// stubResult is the JSON that replaces a tool result whose text is removed.
+// It carries reducedResult's marker, so it is never shortened again.
+type stubResult struct {
+	ExecutorReduced bool   `json:"executor_reduced"`
+	Stub            bool   `json:"stub"`
+	Tool            string `json:"tool"`
+	ToolUseID       string `json:"tool_use_id"`
+	OriginalBytes   int    `json:"original_bytes"`
+	Note            string `json:"note"`
+}
+
+// stubbedToolResult returns a copy of tr, a result of the named tool, with its
+// text replaced by a stub, and the bytes the copy saves. Unlike
+// reducedToolResult it also takes results that are already shortened or are
+// smaller than minReducibleBytes. ok is false when tr stays as it is: it is an
+// error, is not text only, is smaller than minStubbableBytes, or is a stub.
+func stubbedToolResult(tr *anthropic.ToolResultBlockParam, name string) (_ *anthropic.ToolResultBlockParam, saved int, ok bool) {
+	if tr.IsError.Valid() && tr.IsError.Value {
+		return nil, 0, false
+	}
+	text, ok := toolResultText(tr)
+	if !ok || len(text) < minStubbableBytes {
+		return nil, 0, false
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal([]byte(text), &obj) != nil {
+		obj = nil
+	}
+	if _, isErr := obj["error"]; isErr {
+		return nil, 0, false
+	}
+	original := len(text)
+	if isReducedResult(obj, tr.ToolUseID) {
+		if string(bytes.TrimSpace(obj["stub"])) == "true" {
+			return nil, 0, false
+		}
+		var n int
+		if json.Unmarshal(obj["original_bytes"], &n) == nil {
+			original = n
+		}
+	}
+	stub, err := json.Marshal(stubResult{
+		ExecutorReduced: true,
+		Stub:            true,
+		Tool:            name,
+		ToolUseID:       tr.ToolUseID,
+		OriginalBytes:   original,
+		Note:            fmt.Sprintf("The executor removed this result to fit the model input budget. To read it, call %s again with the input of tool_use %s.", name, tr.ToolUseID),
+	})
+	if err != nil || len(stub) >= len(text) {
+		return nil, 0, false
+	}
+	nb := *tr
+	nb.Content = []anthropic.ToolResultBlockParamContentUnion{{
+		OfText: &anthropic.TextBlockParam{Text: string(stub)},
+	}}
+	return &nb, len(text) - len(stub), true
+}
+
 // isReducedResult reports whether obj is the replacement reducedResultText
 // wrote for the result of toolUseID.
 //
