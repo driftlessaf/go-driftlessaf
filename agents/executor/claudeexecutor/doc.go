@@ -258,11 +258,18 @@ SPDX-License-Identifier: Apache-2.0
 // ContextBudget.StubOverTokens covers runs whose shortened results alone fill
 // the budget. When shortening would leave the estimate over that mark, a
 // compaction replaces the results older than the keep window with stubs that
-// name the call to repeat, including results already shortened and results too
-// small to shorten. That rewrites blocks the previous compaction left in the
-// cache, so the request reads only what comes before them. Its two tail
-// markers go onto the last block before the first result a later compaction
-// could shorten and onto the newest message, and both are written.
+// name the call to repeat and keep the result's top-level scalar fields,
+// including results already shortened and results too small to shorten.
+// Results ContextBudget.StubExempt reports are shortened instead. So is a
+// later result large enough that shortening it gets the request under the
+// mark: the older results then keep their shortened copies. A large result
+// the model has not read yet is shortened on the next request, so stubs are
+// still written when they could bring this one under the budget.
+//
+// Writing stubs rewrites blocks the previous compaction left in the cache, so
+// the request reads only what comes before them. Its two tail markers go onto
+// the last block before the first result a later compaction could shorten and
+// onto the newest message, and both are written.
 //
 // # Extended Thinking
 //

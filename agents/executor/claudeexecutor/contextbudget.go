@@ -44,15 +44,25 @@ type ContextBudget struct {
 	// StubOverTokens, when positive, is the estimate above which shortening
 	// is not enough. When shortening every result before the keep window
 	// would leave the request over it, those results are replaced by stubs
-	// that only name the call to repeat, including results already shortened
-	// and results too small to shorten. Without it a long run settles just
-	// over Tokens: its shortened results alone fill the budget, and each
-	// later compaction removes little.
+	// that name the call to repeat and keep the result's top-level scalar
+	// fields, including results already shortened and results too small to
+	// shorten. Without it a long run settles just over Tokens: its shortened
+	// results alone fill the budget, and each later compaction removes
+	// little.
 	//
 	// Stubs are written only when they are credited with removing at least
-	// Tokens - StubOverTokens, so the next compaction is that far away. Zero
-	// is off. It must not exceed Tokens.
+	// Tokens - StubOverTokens, so the next compaction is that far away. A
+	// later result that shortening alone would cut by that much is not a
+	// reason to write them: it is shortened instead. One the model has not
+	// read yet cannot be shortened until the next request, so it holds
+	// stubs back only when they could not bring this request under Tokens.
+	// Zero is off. It must not exceed Tokens.
 	StubOverTokens int64
+	// StubExempt, when set, reports the results no stub replaces, by tool
+	// name and the top-level scalar fields a stub would keep. They are
+	// shortened like any other result. Use it for a result that repeating
+	// the call does not return again.
+	StubExempt func(tool string, fields map[string]json.RawMessage) bool
 	// Protect, when set, reports the tool calls whose results are never
 	// shortened, by tool name and JSON input. The submit and suspend tools
 	// are always protected.
@@ -119,6 +129,8 @@ type plannedReduction struct {
 	at     tailPosition
 	result *anthropic.ToolResultBlockParam
 	saved  int
+	// stub is set when result is a stub, not a shortened copy.
+	stub bool
 }
 
 // compactionPlan lists the tool results that can be shortened, with their
@@ -141,16 +153,23 @@ type stubCandidate struct {
 	at     tailPosition
 	result *anthropic.ToolResultBlockParam
 	tool   string
+	// shortened is the result's entry in compactionPlan.older, or nil when
+	// it has none.
+	shortened *plannedReduction
 }
 
 // withStubs returns p with stubs in place of the shortened copies of the
-// results before the keep window. Building them parses every such result, so
-// it is called only once shortening is known not to be enough.
-func (p compactionPlan) withStubs() compactionPlan {
+// results before the keep window. A result that exempt reports, or that a
+// stub would not make smaller, keeps its shortened copy. Building stubs
+// parses every such result, so it is called only once shortening is known
+// not to be enough.
+func (p compactionPlan) withStubs(exempt func(tool string, fields map[string]json.RawMessage) bool) compactionPlan {
 	p.older = nil
 	for _, c := range p.beforeWindow {
-		if nb, saved, ok := stubbedToolResult(c.result, c.tool); ok {
-			p.older = append(p.older, plannedReduction{at: c.at, result: nb, saved: saved})
+		if nb, saved, ok := stubbedToolResult(c.result, c.tool, exempt); ok {
+			p.older = append(p.older, plannedReduction{at: c.at, result: nb, saved: saved, stub: true})
+		} else if c.shortened != nil {
+			p.older = append(p.older, *c.shortened)
 		}
 	}
 	return p
@@ -216,14 +235,18 @@ func planCompaction(messages []anthropic.MessageParam, keepRecentTurns int, prot
 				continue
 			}
 			at := tailPosition{message: i, block: b}
-			if i < cut {
-				plan.beforeWindow = append(plan.beforeWindow, stubCandidate{at: at, result: tr, tool: use.Name})
-			}
 			nb, saved, ok := reducedToolResult(tr, use.Name)
+			r := plannedReduction{at: at, result: nb, saved: saved}
+			if i < cut {
+				c := stubCandidate{at: at, result: tr, tool: use.Name}
+				if ok {
+					c.shortened = &r
+				}
+				plan.beforeWindow = append(plan.beforeWindow, c)
+			}
 			if !ok {
 				continue
 			}
-			r := plannedReduction{at: at, result: nb, saved: saved}
 			switch {
 			case i < cut:
 				plan.older = append(plan.older, r)
@@ -250,6 +273,21 @@ func (p compactionPlan) reach() int64 {
 // removing without touching the keep window.
 func (p compactionPlan) olderReach() int64 {
 	return compactionPlan{older: p.older}.reach()
+}
+
+// oversizedReach estimates the tokens that shortening the recent and the
+// unread results credited with at least atLeast tokens each would remove. An
+// unread result's saving is converted at the rate the estimate counted it.
+func (p compactionPlan) oversizedReach(atLeast int64) (recent, unread int64) {
+	sum := func(rs []plannedReduction, bytesPerToken int64) (tokens int64) {
+		for _, r := range rs {
+			if int64(r.saved)/contextCreditBytesPerToken >= atLeast {
+				tokens += int64(r.saved) / bytesPerToken
+			}
+		}
+		return tokens
+	}
+	return sum(p.recent, contextCreditBytesPerToken), sum(p.unread, contextEstimateBytesPerToken)
 }
 
 // take returns the reductions a compaction applies to remove excess tokens,
@@ -316,13 +354,33 @@ func (e *executor[Request, Response]) compactToBudget(ctx context.Context, turn 
 	plan := planCompaction(params.Messages, budget.KeepRecentTurns, func(tool string, input json.RawMessage) bool {
 		return protectedResult(tool) || (budget.Protect != nil && budget.Protect(tool, input))
 	})
-	stubbed := 0
+	target := cmp.Or(budget.LowWaterTokens, budget.Tokens)
 	if over := budget.StubOverTokens; over > 0 && estimated-plan.olderReach() > over {
-		if stubs := plan.withStubs(); stubs.olderReach() >= max(budget.Tokens-over, 1) {
-			plan, stubbed = stubs, len(stubs.older)
+		worthwhile := max(budget.Tokens-over, 1)
+		recent, unread := plan.oversizedReach(worthwhile)
+		shortened := estimated - plan.olderReach() - recent
+		enough := shortened <= over
+		if !enough {
+			stubs := plan.withStubs(budget.StubExempt)
+			// The appended messages are counted here at the credit rate, the
+			// fewest tokens they are likely to be, so stubs that might bring
+			// this request under the budget are written.
+			appended := (estimated - anchor.tokens) * contextEstimateBytesPerToken / contextCreditBytesPerToken
+			fits := anchor.tokens+appended-stubs.olderReach()-recent <= budget.Tokens
+			switch {
+			case shortened-unread <= over && !fits:
+				enough = true
+			case stubs.olderReach() >= worthwhile:
+				plan = stubs
+			}
+		}
+		if enough {
+			// The mark is reached by shortening the oversized results, even
+			// when the low-water mark is above it.
+			target = min(target, over)
 		}
 	}
-	excess := estimated - cmp.Or(budget.LowWaterTokens, budget.Tokens)
+	excess := estimated - target
 	// Results the model has not read cannot be shortened on this request and
 	// can on the next. When they are all that keeps this request over the
 	// mark, shortening the keep window would not bring it under, and the
@@ -335,8 +393,12 @@ func (e *executor[Request, Response]) compactToBudget(ctx context.Context, turn 
 		return anchor
 	}
 	var saved int64
+	stubbed := 0
 	first := taken[0].at
 	for _, r := range taken {
+		if r.stub {
+			stubbed++
+		}
 		params.Messages[r.at.message].Content[r.at.block].OfToolResult = r.result
 		saved += int64(r.saved)
 		if r.at.before(first) {

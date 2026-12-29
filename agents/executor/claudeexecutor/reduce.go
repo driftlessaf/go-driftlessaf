@@ -182,22 +182,25 @@ func reducedToolResult(tr *anthropic.ToolResultBlockParam, name string) (_ *anth
 const minStubbableBytes = 512
 
 // stubResult is the JSON that replaces a tool result whose text is removed.
-// It carries reducedResult's marker, so it is never shortened again.
+// It carries reducedResult's marker, so it is never shortened again, and its
+// fields, which can hold an identifier that repeating the call would change.
 type stubResult struct {
-	ExecutorReduced bool   `json:"executor_reduced"`
-	Stub            bool   `json:"stub"`
-	Tool            string `json:"tool"`
-	ToolUseID       string `json:"tool_use_id"`
-	OriginalBytes   int    `json:"original_bytes"`
-	Note            string `json:"note"`
+	ExecutorReduced bool                       `json:"executor_reduced"`
+	Stub            bool                       `json:"stub"`
+	Tool            string                     `json:"tool"`
+	ToolUseID       string                     `json:"tool_use_id"`
+	OriginalBytes   int                        `json:"original_bytes"`
+	Fields          map[string]json.RawMessage `json:"fields,omitempty"`
+	Note            string                     `json:"note"`
 }
 
 // stubbedToolResult returns a copy of tr, a result of the named tool, with its
 // text replaced by a stub, and the bytes the copy saves. Unlike
 // reducedToolResult it also takes results that are already shortened or are
 // smaller than minReducibleBytes. ok is false when tr stays as it is: it is an
-// error, is not text only, is smaller than minStubbableBytes, or is a stub.
-func stubbedToolResult(tr *anthropic.ToolResultBlockParam, name string) (_ *anthropic.ToolResultBlockParam, saved int, ok bool) {
+// error, is not text only, is smaller than minStubbableBytes, is a stub, would
+// not get shorter, or is a result that exempt, when set, reports.
+func stubbedToolResult(tr *anthropic.ToolResultBlockParam, name string, exempt func(tool string, fields map[string]json.RawMessage) bool) (_ *anthropic.ToolResultBlockParam, saved int, ok bool) {
 	if tr.IsError.Valid() && tr.IsError.Value {
 		return nil, 0, false
 	}
@@ -213,6 +216,7 @@ func stubbedToolResult(tr *anthropic.ToolResultBlockParam, name string) (_ *anth
 		return nil, 0, false
 	}
 	original := len(text)
+	var fields map[string]json.RawMessage
 	if isReducedResult(obj, tr.ToolUseID) {
 		if string(bytes.TrimSpace(obj["stub"])) == "true" {
 			return nil, 0, false
@@ -221,21 +225,34 @@ func stubbedToolResult(tr *anthropic.ToolResultBlockParam, name string) (_ *anth
 		if json.Unmarshal(obj["original_bytes"], &n) == nil {
 			original = n
 		}
+		if json.Unmarshal(obj["fields"], &fields) != nil {
+			fields = nil
+		}
+	} else {
+		fields = scalarFields(obj)
 	}
-	stub, err := json.Marshal(stubResult{
+	if exempt != nil && exempt(name, fields) {
+		return nil, 0, false
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	err := enc.Encode(stubResult{
 		ExecutorReduced: true,
 		Stub:            true,
 		Tool:            name,
 		ToolUseID:       tr.ToolUseID,
 		OriginalBytes:   original,
+		Fields:          fields,
 		Note:            fmt.Sprintf("The executor removed this result to fit the model input budget. To read it, call %s again with the input of tool_use %s.", name, tr.ToolUseID),
 	})
+	stub := strings.TrimSuffix(buf.String(), "\n")
 	if err != nil || len(stub) >= len(text) {
 		return nil, 0, false
 	}
 	nb := *tr
 	nb.Content = []anthropic.ToolResultBlockParamContentUnion{{
-		OfText: &anthropic.TextBlockParam{Text: string(stub)},
+		OfText: &anthropic.TextBlockParam{Text: stub},
 	}}
 	return &nb, len(text) - len(stub), true
 }

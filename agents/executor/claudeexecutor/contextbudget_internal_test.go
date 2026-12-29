@@ -60,6 +60,18 @@ func budgetConversation() []anthropic.MessageParam {
 	return messages
 }
 
+// setResult replaces the text of the result of toolUseID in messages.
+func setResult(messages []anthropic.MessageParam, toolUseID, text string) []anthropic.MessageParam {
+	for _, m := range messages {
+		for _, b := range m.Content {
+			if tr := b.OfToolResult; tr != nil && tr.ToolUseID == toolUseID {
+				tr.Content[0].OfText.Text = text
+			}
+		}
+	}
+	return messages
+}
+
 func protectNothing(string, json.RawMessage) bool { return false }
 
 func TestPlanCompaction(t *testing.T) {
@@ -280,6 +292,9 @@ func TestCompactToBudget(t *testing.T) {
 	// enough that no shortening brings the request under a 1,000-token
 	// budget.
 	anchored := contextAnchor{tokens: 500_000, messages: len(budgetConversation()) - 2}
+	big, huge := bigResult(3*minReducibleBytes), bigResult(40*minReducibleBytes)
+	// even is budgetConversation with no result much larger than the others.
+	even := func() []anthropic.MessageParam { return setResult(budgetConversation(), "d", big) }
 
 	for _, tc := range []struct {
 		name   string
@@ -339,12 +354,51 @@ func TestCompactToBudget(t *testing.T) {
 		name:        "stubs once shortening cannot get under the stub mark",
 		budget:      ContextBudget{Tokens: 502_000, StubOverTokens: 497_500, KeepRecentTurns: 3},
 		anchor:      anchored,
+		messages:    even,
 		wantReduced: []string{"a", "b"},
 		wantStubbed: 2,
+	}, {
+		name:        "an oversized recent result is shortened instead of stubbing older ones",
+		budget:      ContextBudget{Tokens: 502_000, StubOverTokens: 497_500, KeepRecentTurns: 3},
+		anchor:      anchored,
+		wantReduced: []string{"a", "b", "d"},
+		wantRecent:  1,
+	}, {
+		name:        "an oversized unread result does not stub older ones",
+		budget:      ContextBudget{Tokens: 502_000, StubOverTokens: 497_500, KeepRecentTurns: 3},
+		anchor:      anchored,
+		messages:    func() []anthropic.MessageParam { return setResult(even(), "f", huge) },
+		wantReduced: []string{"a", "b"},
+	}, {
+		name:        "stubs that could bring a request with an oversized unread result under the budget",
+		budget:      ContextBudget{Tokens: 502_000, StubOverTokens: 497_500, KeepRecentTurns: 3},
+		anchor:      contextAnchor{tokens: 460_000, messages: anchored.messages},
+		messages:    func() []anthropic.MessageParam { return setResult(even(), "f", huge) },
+		wantReduced: []string{"a", "b"},
+		wantStubbed: 2,
+	}, {
+		name:        "stubs when shortening an oversized result is not enough",
+		budget:      ContextBudget{Tokens: 502_000, StubOverTokens: 497_500, KeepRecentTurns: 3},
+		anchor:      contextAnchor{tokens: 540_000, messages: anchored.messages},
+		wantReduced: []string{"a", "b", "d"},
+		wantRecent:  1,
+		wantStubbed: 2,
+	}, {
+		name: "a result exempt from stubs is shortened",
+		budget: ContextBudget{Tokens: 502_000, StubOverTokens: 497_500, KeepRecentTurns: 3, StubExempt: func(tool string, fields map[string]json.RawMessage) bool {
+			return tool == "read_file" && string(fields["advisory"]) == "1"
+		}},
+		anchor: anchored,
+		messages: func() []anthropic.MessageParam {
+			return setResult(even(), "a", `{"advisory":1,`+big[1:])
+		},
+		wantReduced: []string{"a", "b"},
+		wantStubbed: 1,
 	}, {
 		name:        "no stubs that would remove less than Tokens - StubOverTokens",
 		budget:      ContextBudget{Tokens: 502_000, StubOverTokens: 490_000, KeepRecentTurns: 3},
 		anchor:      anchored,
+		messages:    even,
 		wantReduced: []string{"a", "b"},
 	}} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -533,7 +587,16 @@ func TestStubbedToolResult(t *testing.T) {
 	if !ok {
 		t.Fatal("reducedToolResult: got = false, want a shortened result")
 	}
-	stub, _, ok := stubbedToolResult(result(big), "read_file")
+	const callFields = `"call_id":"call-7","exit_code":3,"stderr":"<y>"`
+	call := `{` + callFields + `,"stdout":"` + strings.Repeat("<x>", minReducibleBytes) + `"}`
+	shortenedCall, _, ok := reducedToolResult(result(call), "read_file")
+	if !ok {
+		t.Fatal("reducedToolResult: got = false, want a shortened result")
+	}
+	exemptCall := func(tool string, fields map[string]json.RawMessage) bool {
+		return tool == "read_file" && string(fields["call_id"]) == `"call-7"`
+	}
+	stub, _, ok := stubbedToolResult(result(big), "read_file", nil)
 	if !ok {
 		t.Fatal("stubbedToolResult: got = false, want a stub")
 	}
@@ -543,11 +606,19 @@ func TestStubbedToolResult(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		in           *anthropic.ToolResultBlockParam
+		exempt       func(string, map[string]json.RawMessage) bool
 		wantOriginal int
+		// wantFields is the JSON of the stub's fields, less the braces.
+		wantFields string
 	}{
 		{name: "whole result", in: result(big), wantOriginal: len(big)},
 		{name: "result too small to shorten", in: result(bigResult(1000)), wantOriginal: len(bigResult(1000))},
 		{name: "shortened result keeps its original size", in: shortened, wantOriginal: len(big)},
+		{name: "scalar fields are kept", in: result(call), wantOriginal: len(call), wantFields: callFields},
+		{name: "a shortened result's fields are kept", in: shortenedCall, wantOriginal: len(call), wantFields: callFields},
+		{name: "a result the predicate does not report", in: result(big), exempt: exemptCall, wantOriginal: len(big)},
+		{name: "exempt result", in: result(call), exempt: exemptCall},
+		{name: "exempt shortened result", in: shortenedCall, exempt: exemptCall},
 		{name: "result about as small as a stub", in: result(bigResult(100))},
 		{name: "error result", in: failed},
 		{name: "error key", in: result(`{"error":"` + strings.Repeat("x", 1000) + `"}`)},
@@ -556,7 +627,7 @@ func TestStubbedToolResult(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			before := text(tc.in)
-			got, saved, ok := stubbedToolResult(tc.in, "read_file")
+			got, saved, ok := stubbedToolResult(tc.in, "read_file", tc.exempt)
 			if text(tc.in) != before {
 				t.Error("stubbedToolResult changed its input")
 			}
@@ -575,6 +646,9 @@ func TestStubbedToolResult(t *testing.T) {
 			}
 			if !s.ExecutorReduced || !s.Stub || s.Tool != "read_file" || s.ToolUseID != "a" || s.OriginalBytes != tc.wantOriginal {
 				t.Errorf("stub: got = %+v, want read_file, id a and %d original bytes", s, tc.wantOriginal)
+			}
+			if has := strings.Contains(text(got), `"fields":`); has != (tc.wantFields != "") || !strings.Contains(text(got), tc.wantFields) {
+				t.Errorf("stub: got = %s, want fields %s", text(got), tc.wantFields)
 			}
 			if _, _, again := reducedToolResult(got, "read_file"); again {
 				t.Error("a stub was shortened again")

@@ -676,6 +676,51 @@ func TestContextBudgetStubs(t *testing.T) {
 	}
 }
 
+// TestContextBudgetStubsOversizedResult drives a run in which one result
+// alone pushes the prompt over the stub mark. It is sent whole once and
+// shortened on the next request, and no other result is replaced by a stub.
+func TestContextBudgetStubsOversizedResult(t *testing.T) {
+	t.Parallel()
+
+	const (
+		toolTurns = 10
+		budget    = 80_000
+		stubOver  = 65_000
+		oversized = 6
+	)
+	pages := func(n int) int {
+		if n == oversized {
+			return 25 * contextPageBytes
+		}
+		return contextPageBytes
+	}
+	var compactions []claudeexecutor.ContextCompaction
+	bodies := contextRun(t, toolTurns, pages, claudeexecutor.WithContextBudget[errCapRequest, errCapResponse](claudeexecutor.ContextBudget{
+		Tokens:          budget,
+		KeepRecentTurns: 3,
+		StubOverTokens:  stubOver,
+		OnCompact:       func(c claudeexecutor.ContextCompaction) { compactions = append(compactions, c) },
+	}))
+
+	if got := contextTokens(bodies[oversized]); got <= budget {
+		t.Fatalf("request %d: got = %d tokens, want over the %d budget for the test to mean anything", oversized+1, got, budget)
+	}
+	if !resultReduced(t, bodies[oversized+1], fmt.Sprintf("toolu_%d", oversized)) {
+		t.Errorf("request %d: the oversized result has been read and was not shortened", oversized+2)
+	}
+	if got := contextTokens(bodies[oversized+1]); got > stubOver {
+		t.Errorf("request %d: got = %d tokens, want at most the %d stub mark", oversized+2, got, stubOver)
+	}
+	for _, c := range compactions {
+		if c.StubbedResults != 0 {
+			t.Errorf("compaction %+v: want no stubs", c)
+		}
+	}
+	if len(compactions) == 0 {
+		t.Error("compactions: got none, want the oversized result shortened")
+	}
+}
+
 // TestContextBudgetRejectsInvalid pins the option's validation.
 func TestContextBudgetRejectsInvalid(t *testing.T) {
 	t.Parallel()
