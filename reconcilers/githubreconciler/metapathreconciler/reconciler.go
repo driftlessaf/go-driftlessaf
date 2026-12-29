@@ -99,7 +99,8 @@ type PRReconciler[Req promptbuilder.Bindable, Resp Result, CB any] struct {
 	// against the base branch (and the PR branch) before iterating, closing
 	// PRs whose update has already landed and refreshing superseded PRs with
 	// the newest update. See WithBaseRevalidation.
-	baseRevalidation bool
+	baseRevalidation          bool
+	missingCheckRecoveryAfter time.Duration
 
 	// unknownMergeabilityRequeueAfter, when > 0, requeues a PR whose mergeability
 	// GitHub has not yet computed instead of resetting it from the default
@@ -138,6 +139,9 @@ func NewPR[Req promptbuilder.Bindable, Resp Result, CB any](
 	for _, opt := range opts {
 		opt.applyPR(&o)
 	}
+	if o.missingCheckRecoveryAfter > 0 && o.baseRevalidation {
+		return nil, errors.New("missing-check recovery cannot be combined with base revalidation, which assumes linear PR ancestry")
+	}
 
 	clog.InfoContext(ctx, "Starting metapathreconciler", "mode", o.mode)
 
@@ -150,6 +154,7 @@ func NewPR[Req promptbuilder.Bindable, Resp Result, CB any](
 		core:                            c,
 		changeManager:                   changeManager,
 		baseRevalidation:                o.baseRevalidation,
+		missingCheckRecoveryAfter:       o.missingCheckRecoveryAfter,
 		unknownMergeabilityRequeueAfter: o.unknownMergeabilityRequeueAfter,
 		agent:                           agent,
 		buildRequest:                    buildRequest,

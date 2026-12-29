@@ -8,8 +8,10 @@ package clonemanager
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"slices"
 
 	"chainguard.dev/driftlessaf/agents/toolcall/callbacks"
 	gogit "github.com/go-git/go-git/v5"
@@ -19,13 +21,22 @@ import (
 )
 
 // HistoryCallbacks creates callbacks.HistoryCallbacks bound to a git repository,
-// showing changes between baseCommit and the current HEAD.
+// showing changes between baseCommit and the current HEAD. If the base is not
+// on the first-parent chain, history is one net change from the base to HEAD.
 func HistoryCallbacks(repo *gogit.Repository, baseCommit plumbing.Hash) callbacks.HistoryCallbacks {
 	return callbacks.HistoryCallbacks{
 		ListCommits: func(ctx context.Context, offset, limit int) (callbacks.CommitListResult, error) {
-			all, err := collectCommits(repo, baseCommit)
+			all, netChange, err := collectCommits(repo, baseCommit)
 			if err != nil {
 				return callbacks.CommitListResult{}, err
+			}
+
+			var diffBase *object.Commit
+			if netChange {
+				diffBase, err = repo.CommitObject(baseCommit)
+				if err != nil {
+					return callbacks.CommitListResult{}, fmt.Errorf("get history base: %w", err)
+				}
 			}
 
 			total := len(all)
@@ -36,13 +47,17 @@ func HistoryCallbacks(repo *gogit.Repository, baseCommit plumbing.Hash) callback
 
 			infos := make([]callbacks.CommitInfo, 0, len(page))
 			for _, c := range page {
-				files, err := commitFiles(c)
+				files, err := commitFiles(c, diffBase)
 				if err != nil {
 					return callbacks.CommitListResult{}, fmt.Errorf("diff for commit %s: %w", c.Hash.String()[:7], err)
 				}
+				message := c.Message
+				if netChange {
+					message = "Net PR changes since " + baseCommit.String()[:7] + "\n\nHEAD commit: " + c.Message
+				}
 				infos = append(infos, callbacks.CommitInfo{
 					SHA:     c.Hash.String()[:7],
-					Message: c.Message,
+					Message: message,
 					Files:   files,
 				})
 			}
@@ -136,43 +151,56 @@ func resolveBaseCommit(repo *gogit.Repository, commitCount int) (plumbing.Hash, 
 	return c.ParentHashes[0], nil
 }
 
-// collectCommits returns all commits from HEAD down to (but not including)
-// baseCommit following first-parent links. This ensures merge commits are
-// handled correctly — the traversal stays on the mainline rather than
-// descending into side branches.
-func collectCommits(repo *gogit.Repository, baseCommit plumbing.Hash) ([]*object.Commit, error) {
+// collectCommits follows first parents to the base. If a merge put the base
+// off that chain, a net HEAD change avoids unrelated history or shallow parents.
+func collectCommits(repo *gogit.Repository, baseCommit plumbing.Hash) ([]*object.Commit, bool, error) {
 	head, err := repo.Head()
 	if err != nil {
-		return nil, fmt.Errorf("get HEAD: %w", err)
+		return nil, false, fmt.Errorf("get HEAD: %w", err)
 	}
-
 	c, err := repo.CommitObject(head.Hash())
 	if err != nil {
-		return nil, fmt.Errorf("get HEAD commit: %w", err)
+		return nil, false, fmt.Errorf("get HEAD commit: %w", err)
 	}
-
+	headCommit := c
+	shallow, err := repo.Storer.Shallow()
+	if err != nil {
+		return nil, false, fmt.Errorf("get shallow boundaries: %w", err)
+	}
 	var commits []*object.Commit
 	for c.Hash != baseCommit {
 		commits = append(commits, c)
 		if c.NumParents() == 0 {
 			break
 		}
-		// Parent(0) follows the first-parent (mainline) link. For merge
-		// commits, Parent(0) is the branch tip before the merge and
-		// Parent(1+) are the merged-in side branches.
-		c, err = c.Parent(0)
-		if err != nil {
-			return nil, fmt.Errorf("walk commit: %w", err)
+		// go-git can retain shallow entries after their parents have been fetched.
+		parent, err := c.Parent(0)
+		if errors.Is(err, plumbing.ErrObjectNotFound) && baseCommit != plumbing.ZeroHash && slices.Contains(shallow, c.Hash) {
+			break
 		}
+		if err != nil {
+			return nil, false, fmt.Errorf("walk commit: %w", err)
+		}
+		c = parent
 	}
-	return commits, nil
+	if baseCommit != plumbing.ZeroHash && c.Hash != baseCommit {
+		return []*object.Commit{headCommit}, true, nil
+	}
+	return commits, false, nil
 }
 
-// commitFiles computes the changed files for a single commit by diffing
-// against its first parent (or an empty tree for root commits).
-func commitFiles(c *object.Commit) ([]callbacks.CommitFile, error) {
+// commitFiles diffs against diffBase when set, otherwise the first parent
+// (or an empty tree for root commits).
+func commitFiles(c *object.Commit, diffBase *object.Commit) ([]callbacks.CommitFile, error) {
 	var patch *object.Patch
-	if c.NumParents() > 0 {
+	switch {
+	case diffBase != nil:
+		var err error
+		patch, err = diffBase.Patch(c)
+		if err != nil {
+			return nil, fmt.Errorf("compute net PR patch: %w", err)
+		}
+	case c.NumParents() > 0:
 		parent, err := c.Parent(0)
 		if err != nil {
 			return nil, fmt.Errorf("get parent: %w", err)
@@ -181,7 +209,7 @@ func commitFiles(c *object.Commit) ([]callbacks.CommitFile, error) {
 		if err != nil {
 			return nil, fmt.Errorf("compute patch: %w", err)
 		}
-	} else {
+	default:
 		toTree, err := c.Tree()
 		if err != nil {
 			return nil, fmt.Errorf("get tree: %w", err)

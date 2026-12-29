@@ -55,6 +55,11 @@ func (r *PRReconciler[Req, Resp, CB]) reconcilePath(ctx context.Context, res *gi
 	}
 
 	state := session.State()
+	if r.missingCheckRecoveryAfter > 0 && state.HasNoConflicts() && !state.HasPendingChecks() {
+		if handled, err := r.recoverMissingChecks(ctx, res, session, gh); handled || err != nil {
+			return err
+		}
+	}
 	var usePRBranch bool
 	switch {
 	// If the PR is not mergeable, ignore everything about the existing PR
@@ -170,8 +175,21 @@ func (r *PRReconciler[Req, Resp, CB]) reconcilePath(ctx context.Context, res *gi
 	var lease *clonemanager.Lease
 	if usePRBranch {
 		log.With("branch", branchName).Info("Acquiring clone lease for pull request branch")
-		lease, err = cloneMgr.LeaseRef(ctx, res, branchName,
-			clonemanager.WithCommitDepth(session.CommitCount()+1))
+		opts := []clonemanager.LeaseOption{clonemanager.WithCommitDepth(session.CommitCount() + 1)}
+		if r.missingCheckRecoveryAfter > 0 {
+			// A refresh's first parent is main, so counting PR commits along
+			// that chain no longer identifies the change's actual merge-base.
+			comparison, _, compareErr := gh.Repositories.CompareCommits(ctx, res.Owner, res.Repo, res.Ref, session.HeadSHA(), nil)
+			if compareErr != nil {
+				return fmt.Errorf("compare PR with base: %w", compareErr)
+			}
+			base := comparison.GetMergeBaseCommit().GetSHA()
+			if !plumbing.IsHash(base) {
+				return fmt.Errorf("compare returned invalid merge-base %q", base)
+			}
+			opts = append(opts, clonemanager.WithBaseCommit(plumbing.NewHash(base)))
+		}
+		lease, err = cloneMgr.LeaseRef(ctx, res, branchName, opts...)
 	} else {
 		log.Info("Acquiring clone lease for default branch")
 		lease, err = cloneMgr.Lease(ctx, res)
@@ -184,6 +202,10 @@ func (r *PRReconciler[Req, Resp, CB]) reconcilePath(ctx context.Context, res *gi
 			log.With("error", err).Warn("Failed to return lease")
 		}
 	}()
+
+	if usePRBranch && lease.SHA() != session.HeadSHA() {
+		return clonemanager.ErrBranchMoved
+	}
 
 	// Get the worktree for analyzer and request building.
 	wt, err := lease.Repo().Worktree()

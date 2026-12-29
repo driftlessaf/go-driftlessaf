@@ -1097,9 +1097,13 @@ func TestResolveBaseCommitWithMerge(t *testing.T) {
 func TestCollectCommitsWithMerge(t *testing.T) {
 	repo, baseHash := initMergeRepo(t)
 
-	commits, err := collectCommits(repo, baseHash)
+	commits, netChange, err := collectCommits(repo, baseHash)
 	if err != nil {
 		t.Fatalf("collectCommits: %v", err)
+	}
+
+	if netChange {
+		t.Fatal("first-parent base unexpectedly used net history")
 	}
 
 	// Should have exactly 3 mainline commits: main2, merge, main1.

@@ -68,6 +68,14 @@ type LeaseOption func(*leaseOptions)
 
 type leaseOptions struct {
 	depth int
+	base  plumbing.Hash
+}
+
+// WithBaseCommit pins the change's merge-base, obtained from a trusted compare
+// response. Unlike walking the PR commit count, this also handles merge commits
+// whose first parent is the base branch. The object is fetched if necessary.
+func WithBaseCommit(base plumbing.Hash) LeaseOption {
+	return func(o *leaseOptions) { o.base = base }
 }
 
 // WithCommitDepth sets the fetch depth for the lease. This controls how many
@@ -194,10 +202,8 @@ type Lease struct {
 
 	sha        string
 	pathExists bool
-	// baseCommit is the merge-base resolved at lease creation time by
-	// walking (fetchDepth - 1) commits from HEAD. This keeps the walk
-	// in sync with the actual clone depth so callers never request more
-	// history than was fetched.
+	// baseCommit is pinned by WithBaseCommit, or resolved by walking
+	// (fetchDepth - 1) commits from HEAD when no explicit base is supplied.
 	baseCommit plumbing.Hash
 	// leasedRef is the ref this lease fetched sha from. MakeAndPushChanges
 	// only re-checks for branch movement when pushing back to this same
@@ -264,7 +270,7 @@ func (m *Manager) Lease(ctx context.Context, res *githubreconciler.Resource) (*L
 		ref = res.Ref
 	}
 
-	return m.leaseRef(ctx, res, ref, gitFetchDepth)
+	return m.leaseRef(ctx, res, ref, gitFetchDepth, plumbing.ZeroHash)
 }
 
 // LeaseRef hydrates a clone for the supplied GitHub resource at the specified
@@ -278,10 +284,10 @@ func (m *Manager) LeaseRef(ctx context.Context, res *githubreconciler.Resource, 
 	for _, opt := range opts {
 		opt(&o)
 	}
-	return m.leaseRef(ctx, res, ref, o.depth)
+	return m.leaseRef(ctx, res, ref, o.depth, o.base)
 }
 
-func (m *Manager) leaseRef(ctx context.Context, res *githubreconciler.Resource, ref string, depth int) (*Lease, error) {
+func (m *Manager) leaseRef(ctx context.Context, res *githubreconciler.Resource, ref string, depth int, base plumbing.Hash) (*Lease, error) {
 	if res == nil {
 		return nil, errors.New("resource cannot be nil")
 	}
@@ -322,10 +328,14 @@ func (m *Manager) leaseRef(ctx context.Context, res *githubreconciler.Resource, 
 		return nil, err
 	}
 
-	// Resolve the merge-base eagerly so callers can access it without
-	// error handling. The fetch depth includes the base commit
-	// (depth = commitCount + 1), so subtract 1 to get the PR commit count.
-	baseCommit, err := resolveBaseCommit(cl.repo, max(depth-1, 0))
+	// Resolve the base eagerly. Without an explicit base, depth includes the
+	// base commit, so subtract one to get the PR commit count to walk.
+	baseCommit := base
+	if base.IsZero() {
+		baseCommit, err = resolveBaseCommit(cl.repo, max(depth-1, 0))
+	} else {
+		err = m.fetchCommit(ctx, cl, repoURL(res), base)
+	}
 	if err != nil {
 		clog.WarnContextf(ctx, "Discarding clone after base commit resolution failure: %v", err)
 		m.discardClone(cl)
@@ -673,7 +683,7 @@ func (l *Lease) MakeAndPushChanges(ctx context.Context, branchName string, updat
 	// time; for a fresh-from-default-branch lease this is the single fix commit,
 	// for a PR-branch iteration it is the running PR commit total.
 	commitsAheadOfBase := -1
-	if commits, cerr := collectCommits(l.clone.repo, l.baseCommit); cerr == nil {
+	if commits, netChange, cerr := collectCommits(l.clone.repo, l.baseCommit); cerr == nil && !netChange {
 		commitsAheadOfBase = len(commits)
 	}
 	clog.InfoContext(ctx, "Pushing agent changes",

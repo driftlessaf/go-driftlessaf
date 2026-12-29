@@ -44,9 +44,23 @@ type commonOptions struct {
 type prOptions struct {
 	commonOptions
 	baseRevalidation                bool
+	missingCheckRecoveryAfter       time.Duration
 	unknownMergeabilityRequeueAfter time.Duration
 	giveUp                          *changemanager.GiveUpComment
 	ackComments                     bool
+}
+
+// WithMissingCheckRecovery refreshes an old managed head whose required CI has
+// never registered. The merge retains existing commits and uses the current base
+// as its first parent, restoring normal push-triggered CI and mirror ancestry.
+// A grace period avoids racing initial CI; a refresh head is never refreshed
+// again without an intervening repair. Human takeovers and approval holds remain
+// untouched. Off by default. Requires the git CLI (>= 2.40) and a commit signer.
+// Each refresh consumes one commit from the existing repair budget. First-parent
+// history tools show the refresh's net diff; original commits remain ancestors
+// through its second parent. Cannot be combined with WithBaseRevalidation.
+func WithMissingCheckRecovery(after time.Duration) PROption {
+	return prOption(func(o *prOptions) { o.missingCheckRecoveryAfter = after })
 }
 
 // defaultPROptions returns the configuration NewPR starts from before applying
