@@ -45,6 +45,14 @@ func (r *PRReconciler[Req, Resp, CB]) reconcilePath(ctx context.Context, res *gi
 		}
 		return nil
 	}
+	if r.missingCheckRecoveryAfter > 0 {
+		if err := r.checkRefreshedComparison(ctx, res, session, gh); err != nil {
+			if errors.Is(err, errRecoveryHeld) {
+				return nil
+			}
+			return err
+		}
+	}
 
 	// Converge the static labels here rather than leaving it to Upsert, which
 	// every early return below skips: a PR created by a run that died between

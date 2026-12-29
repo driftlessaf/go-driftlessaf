@@ -78,12 +78,21 @@ func (r *PRReconciler[Req, Resp, CB]) recoverMissingChecks(ctx context.Context, 
 }
 
 func (r *PRReconciler[Req, Resp, CB]) checkRecoveryPR(ctx context.Context, res *githubreconciler.Resource, session *changemanager.Session[PRData[Req]], gh *github.Client) error {
-	branch := r.identity + "/" + githubreconciler.PathToBranchSuffix(res.Path)
 	pr, _, err := gh.PullRequests.Get(ctx, res.Owner, res.Repo, session.PRNumber())
 	if err != nil {
 		return err
 	}
-	if pr.GetState() != "open" || pr.GetDraft() || tookOver(pr, r.identity) || pr.GetHead().GetRef() != branch || pr.GetBase().GetRef() != res.Ref || !strings.EqualFold(pr.GetHead().GetRepo().GetFullName(), res.Owner+"/"+res.Repo) {
+	if pr.GetDraft() {
+		return errRecoveryHeld
+	}
+	return r.validateManagedPR(res, session, pr)
+}
+
+// validateManagedPR includes drafts because their counts can drive budget decisions.
+// Publication callers enforce draft holds through checkRecoveryPR.
+func (r *PRReconciler[Req, Resp, CB]) validateManagedPR(res *githubreconciler.Resource, session *changemanager.Session[PRData[Req]], pr *github.PullRequest) error {
+	branch := r.identity + "/" + githubreconciler.PathToBranchSuffix(res.Path)
+	if pr.GetState() != "open" || tookOver(pr, r.identity) || pr.GetHead().GetRef() != branch || pr.GetBase().GetRef() != res.Ref || !strings.EqualFold(pr.GetHead().GetRepo().GetFullName(), res.Owner+"/"+res.Repo) {
 		return errRecoveryHeld
 	}
 	if pr.GetHead().GetSHA() != session.HeadSHA() {

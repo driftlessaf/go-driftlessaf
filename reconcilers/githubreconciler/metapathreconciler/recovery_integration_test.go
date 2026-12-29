@@ -13,8 +13,10 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"text/template"
@@ -105,8 +107,24 @@ func TestReconcileMissingCIRecovery(t *testing.T) {
 			commit("base-one.txt", "main changed\n")
 			base := commit("base-two.txt", "main changed again\n")
 			apiHead := head
-			repair := false
+			repair, comparisonRefreshed := false, false
 			var movedRepair plumbing.Hash
+			commitCount := func() int {
+				t.Helper()
+				comparisonBase := initial.Hash()
+				if comparisonRefreshed {
+					comparisonBase = base
+				}
+				out, err := exec.CommandContext(t.Context(), "git", "-C", dir, "rev-list", "--count", comparisonBase.String()+".."+apiHead.String()).Output()
+				if err != nil {
+					t.Fatal(err)
+				}
+				count, err := strconv.Atoi(strings.TrimSpace(string(out)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return count
+			}
 			leases, prReads, checks := 0, 0, 0
 			sessionReads := 0
 			meta := clonemanager.NewMeta(t.Context(), func(context.Context, string, string) (oauth2.TokenSource, error) {
@@ -128,7 +146,7 @@ func TestReconcileMissingCIRecovery(t *testing.T) {
 					fmt.Fprintf(w, `{"data":{"repository":{"pullRequest":{"viewerDidAuthor":%t,"isCrossRepository":%t}}}}`, !tc.foreign, tc.crossRepo)
 					return
 				}
-				count, contexts := 2, `[]`
+				count, contexts := commitCount(), `[]`
 				sessionReads++
 				reviews := `[]`
 				if tc.lateReview && sessionReads > 1 {
@@ -138,7 +156,6 @@ func TestReconcileMissingCIRecovery(t *testing.T) {
 					contexts = `[{"__typename":"CheckRun","databaseId":1,"name":"build","status":"IN_PROGRESS"}]`
 				}
 				if repair {
-					count = 3
 					contexts = `[{"__typename":"CheckRun","databaseId":1,"name":"build","status":"COMPLETED","conclusion":"FAILURE"}]`
 				}
 				fmt.Fprintf(w, `{"data":{"repository":{"pullRequests":{"nodes":[{"number":60,"mergeable":"MERGEABLE","headRefOid":%q,"commits":{"totalCount":%d,"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"nodes":%s}}}}]},"reviews":{"nodes":%s}}]}}}}`, apiHead.String(), count, contexts, reviews)
@@ -160,12 +177,28 @@ func TestReconcileMissingCIRecovery(t *testing.T) {
 				io.WriteString(w, `{"check_runs":[]}`)
 			})
 			mux.HandleFunc("GET /repos/owner/repo/commits/{sha}/statuses", func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, `[]`) })
-			mux.HandleFunc("GET /repos/owner/repo/commits/{sha}", func(w http.ResponseWriter, _ *http.Request) {
-				fmt.Fprintf(w, `{"commit":{"message":"original fix","committer":{"date":%q}}}`, time.Now().Add(-2*time.Hour).UTC().Format(time.RFC3339))
+			mux.HandleFunc("GET /repos/owner/repo/commits/{sha}", func(w http.ResponseWriter, req *http.Request) {
+				remote, err := gogit.PlainOpen(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				commit, err := remote.CommitObject(plumbing.NewHash(req.PathValue("sha")))
+				if err != nil {
+					t.Fatal(err)
+				}
+				parents := make([]*github.Commit, 0, len(commit.ParentHashes))
+				for _, parent := range commit.ParentHashes {
+					parents = append(parents, &github.Commit{SHA: new(parent.String())})
+				}
+				_ = json.NewEncoder(w).Encode(&github.RepositoryCommit{Commit: &github.Commit{Message: new(commit.Message), Committer: &github.CommitAuthor{Date: &github.Timestamp{Time: commit.Committer.When}}}, Parents: parents})
 			})
 			mux.HandleFunc("GET /repos/owner/repo/pulls/60", func(w http.ResponseWriter, _ *http.Request) {
 				prReads++
-				pr := &github.PullRequest{State: new("open"), Head: &github.PullRequestBranch{SHA: new(apiHead.String()), Ref: new(branch), Repo: &github.Repository{FullName: new("owner/repo")}}, Base: &github.PullRequestBranch{Ref: new("main")}}
+				count := commitCount()
+				pr := &github.PullRequest{State: new("open"), Commits: new(count), Head: &github.PullRequestBranch{SHA: new(apiHead.String()), Ref: new(branch), Repo: &github.Repository{FullName: new("owner/repo")}}, Base: &github.PullRequestBranch{Ref: new("main"), SHA: new(initial.Hash().String())}}
+				if comparisonRefreshed {
+					pr.Base.SHA = new(base.String())
+				}
 				hold := tc.hold
 				if tc.lateHold && prReads > 1 {
 					hold = "skip"
@@ -184,10 +217,17 @@ func TestReconcileMissingCIRecovery(t *testing.T) {
 				}
 				json.NewEncoder(w).Encode(pr)
 			})
-			mux.HandleFunc("GET /repos/owner/repo/compare/{comparison}", func(w http.ResponseWriter, _ *http.Request) {
-				mergeBase := initial.Hash()
-				if repair {
-					mergeBase = base
+			mux.HandleFunc("GET /repos/owner/repo/compare/{comparison}", func(w http.ResponseWriter, req *http.Request) {
+				left, right, ok := strings.Cut(req.PathValue("comparison"), "...")
+				if !ok {
+					t.Fatal("invalid comparison")
+				}
+				out, err := exec.CommandContext(t.Context(), "git", "-C", dir, "merge-base", left, right).Output()
+				if err != nil {
+					t.Fatal(err)
+				}
+				mergeBase := plumbing.NewHash(strings.TrimSpace(string(out)))
+				if repair && comparisonRefreshed {
 					if tc.moveOnRepair {
 						if err := wt.Checkout(&gogit.CheckoutOptions{Hash: apiHead}); err != nil {
 							t.Fatal(err)
@@ -263,6 +303,19 @@ func TestReconcileMissingCIRecovery(t *testing.T) {
 			// Drive the next real repair far enough to inspect its leased base.
 			apiHead = ref.Hash()
 			repair = true
+			// The real main-first refresh leaves GitHub's old comparison intact.
+			// Its imported main history must not start another repair or hit a limit.
+			if err := r.Reconcile(t.Context(), pathResource(path), gh); err == nil {
+				t.Fatal("stale published comparison did not hold")
+			} else if delay, _, ok := workqueue.GetRequeueOptions(err); !ok || delay != time.Hour {
+				t.Fatalf("stale published comparison: %v", err)
+			}
+			if leases != 1 {
+				t.Fatalf("stale comparison acquired %d clones, want only the initial refresh", leases)
+			}
+			// Model a subsequent provider comparison refresh, as observed with a
+			// same-base update. No head, content, hold or budget changes here.
+			comparisonRefreshed = true
 			observed := errors.New("observed repair lease")
 			r.buildRequest = func(context.Context, *changemanager.Session[PRData[*testRequest]], *gogit.Worktree, []callbacks.Finding) (*testRequest, error) {
 				return &testRequest{}, nil

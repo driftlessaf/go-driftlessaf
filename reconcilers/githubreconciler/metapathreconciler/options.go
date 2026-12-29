@@ -59,6 +59,13 @@ type prOptions struct {
 // Each refresh consumes one commit from the existing repair budget. First-parent
 // history tools show the refresh's net diff; original commits remain ancestors
 // through its second parent. Cannot be combined with WithBaseRevalidation.
+//
+// Before repair or turn-limit decisions, a published refresh is held until its
+// PR comparison includes the imported base. The guard rechecks hourly; it does
+// not refresh the comparison itself.
+// Recovery requires an external comparison update, such as a same-base edit or
+// a push that updates GitHub's stored base. Unknown or inconsistent commit
+// counts are rechecked after a minute.
 func WithMissingCheckRecovery(after time.Duration) PROption {
 	return prOption(func(o *prOptions) { o.missingCheckRecoveryAfter = after })
 }
