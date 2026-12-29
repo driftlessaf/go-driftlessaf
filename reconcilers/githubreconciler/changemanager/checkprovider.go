@@ -28,6 +28,14 @@ type CheckProvider interface {
 	Rerun(ctx context.Context, gh *github.Client, owner, repo string, f callbacks.Finding) error
 }
 
+// CheckAppIdentityProvider opts a provider into a REST lookup of the owning
+// App before matching candidate findings. Collection does not request App
+// identity over GraphQL: an inaccessible App can fail the entire query.
+type CheckAppIdentityProvider interface {
+	CheckProvider
+	NeedsCheckAppIdentity(f callbacks.Finding) bool
+}
+
 // WithCheckProviders adds providers for CI check findings. They are tried in
 // order, before the built-in GitHub Actions provider, and the first match
 // handles the finding. A finding no provider matches serves its Details as
@@ -47,6 +55,28 @@ func matchCheckProvider(providers []CheckProvider, f callbacks.Finding) CheckPro
 		}
 	}
 	return checkRun{}
+}
+
+func resolveCheckProvider(ctx context.Context, gh *github.Client, owner, repo string, providers []CheckProvider, f callbacks.Finding) (CheckProvider, callbacks.Finding, error) {
+	lookedUp := f.CheckAppID != 0
+	for _, p := range providers {
+		if identity, ok := p.(CheckAppIdentityProvider); ok && !lookedUp && identity.NeedsCheckAppIdentity(f) {
+			id, err := strconv.ParseInt(f.Identifier, 10, 64)
+			if err != nil {
+				return nil, f, fmt.Errorf("parse check run ID from identifier %q: %w", f.Identifier, err)
+			}
+			run, _, err := gh.Checks.GetCheckRun(ctx, owner, repo, id)
+			if err != nil {
+				return nil, f, fmt.Errorf("look up owning App of check run %d: %w", id, err)
+			}
+			f.CheckAppID = run.GetApp().GetID()
+			lookedUp = true
+		}
+		if p.Match(f) {
+			return p, f, nil
+		}
+	}
+	return checkRun{}, f, nil
 }
 
 // checkRun handles a check run no provider matches, using only what GitHub

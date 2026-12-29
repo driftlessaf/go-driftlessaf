@@ -50,6 +50,11 @@ type Finding struct {
 	// created the check recorded on it, for check providers to recognize that
 	// App's checks. No agent tool takes it, so it is not rendered.
 	ExternalID string `json:"-" xml:"-"`
+
+	// CheckAppID is the owning GitHub App's database ID, resolved on demand
+	// for providers that distinguish checks with the same name. It is not
+	// rendered to the agent. Zero means the owning App is unknown.
+	CheckAppID int64 `json:"-" xml:"-"`
 }
 
 // FindingCallbacks provides callbacks for fetching finding details.
