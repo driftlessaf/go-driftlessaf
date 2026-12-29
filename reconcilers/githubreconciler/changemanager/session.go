@@ -1276,17 +1276,7 @@ func (s *Session[T]) FindingCallbacks() callbacks.FindingCallbacks {
 			if kind != callbacks.FindingKindCICheck {
 				return f.Details, nil
 			}
-			provider, enriched, err := resolveCheckProvider(ctx, s.client, s.owner, s.repo, s.manager.checkProviders, f)
-			if err != nil {
-				// Publisher lookup must not hide logs needed to diagnose a check.
-				statusCode := 0
-				if apiErr, ok := errors.AsType[*github.ErrorResponse](err); ok && apiErr.Response != nil {
-					statusCode = apiErr.Response.StatusCode
-				}
-				clog.WarnContext(ctx, "Check App identity lookup failed; using existing log provider", "check_run", f.Identifier, "error_type", fmt.Sprintf("%T", errors.Unwrap(err)), "http_status", statusCode)
-				return matchCheckProvider(s.manager.checkProviders, f).Logs(ctx, s.client, s.owner, s.repo, f)
-			}
-			return provider.Logs(ctx, s.client, s.owner, s.repo, enriched)
+			return matchCheckProvider(s.manager.checkProviders, f).Logs(ctx, s.client, s.owner, s.repo, f)
 		},
 		Retry: func(ctx context.Context, kind callbacks.FindingKind, identifier string) error {
 			if kind != callbacks.FindingKindCICheck {
@@ -1296,11 +1286,7 @@ func (s *Session[T]) FindingCallbacks() callbacks.FindingCallbacks {
 			if err != nil {
 				return err
 			}
-			provider, enriched, err := resolveCheckProvider(ctx, s.client, s.owner, s.repo, s.manager.checkProviders, f)
-			if err != nil {
-				return err
-			}
-			return provider.Rerun(ctx, s.client, s.owner, s.repo, enriched)
+			return matchCheckProvider(s.manager.checkProviders, f).Rerun(ctx, s.client, s.owner, s.repo, f)
 		},
 		Resolve: func(_ context.Context, identifier string) error {
 			if err := s.validateThreadFinding(identifier); err != nil {

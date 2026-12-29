@@ -62,10 +62,6 @@ func TestNewSession_CheckSource(t *testing.T) {
 					t.Errorf("decoding request body: %v", err)
 				}
 				w.Header().Set("Content-Type", "application/json")
-				if strings.Contains(body.Query, "app{databaseId}") {
-					_, _ = io.WriteString(w, `{"errors":[{"type":"FORBIDDEN","message":"Resource not accessible by integration"}]}`)
-					return
-				}
 				_, _ = io.WriteString(w, `{"data": {"repository": {"pullRequests": {"nodes": []}}}}`)
 			})}}))
 			if err != nil {
@@ -240,10 +236,6 @@ func newCheckServer(t *testing.T, responses map[string]map[string]string) (*grap
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		if strings.Contains(body.Query, "app{databaseId}") {
-			_, _ = io.WriteString(w, `{"errors":[{"type":"FORBIDDEN","message":"Resource not accessible by integration"}]}`)
-			return
-		}
 		if _, err := io.WriteString(w, resp); err != nil {
 			t.Errorf("writing response: %v", err)
 		}
