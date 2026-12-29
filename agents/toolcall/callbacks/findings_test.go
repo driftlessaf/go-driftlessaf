@@ -12,12 +12,10 @@ import (
 	"testing"
 )
 
-// TestFindingExternalIDNotRendered checks that a finding's ExternalID, check
-// provider plumbing, appears in neither the JSON nor the XML an agent is
-// shown.
-func TestFindingExternalIDNotRendered(t *testing.T) {
+// Provider metadata identifies checks without becoming agent instructions.
+func TestFindingProviderMetadataNotRendered(t *testing.T) {
 	const externalID = "external-id-set-by-the-check-app"
-	f := Finding{Kind: FindingKindCICheck, Identifier: "1", Name: "build", ExternalID: externalID}
+	f := Finding{Kind: FindingKindCICheck, Identifier: "1", Name: "build", ExternalID: externalID, CheckAppID: 987654321}
 
 	asJSON, err := json.Marshal(f)
 	if err != nil {
@@ -28,8 +26,10 @@ func TestFindingExternalIDNotRendered(t *testing.T) {
 		t.Fatalf("xml.Marshal: %v", err)
 	}
 	for format, got := range map[string][]byte{"JSON": asJSON, "XML": asXML} {
-		if strings.Contains(string(got), externalID) {
-			t.Errorf("%s: got = %s, want = no external ID", format, got)
+		for _, hidden := range []string{externalID, "987654321", "CheckAppID", "check_app_id"} {
+			if strings.Contains(string(got), hidden) {
+				t.Errorf("%s: got = %s, want = no %q", format, got, hidden)
+			}
 		}
 	}
 }
