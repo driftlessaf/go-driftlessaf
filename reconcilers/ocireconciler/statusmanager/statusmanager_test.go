@@ -209,6 +209,9 @@ func TestStatusManagerWithoutRepositoryOverride(t *testing.T) {
 	t.Log("Verified that same digest hash in different repository has no shared status")
 }
 
+// The large payload takes about two minutes with -race, on one CPU.
+//ci:test-first
+
 // TestStatusManagerLargePayload verifies that a large status payload signs,
 // is stored, and round-trips intact.
 //
