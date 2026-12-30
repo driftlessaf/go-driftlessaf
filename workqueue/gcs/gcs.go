@@ -84,6 +84,11 @@ func NewWorkQueue(client ClientInterface, limit int, opts ...Option) workqueue.I
 	for _, o := range opts {
 		o(w)
 	}
+	// A series that first appears at 1 has no earlier sample, so a rate over it
+	// would miss the first dead-lettered key.
+	for _, status := range []string{statusSuccess, statusDeadLettered} {
+		mCompletions.With(completionLabels(w.baseLabels(), status))
+	}
 	return w
 }
 
@@ -1098,7 +1103,7 @@ func (o *inProgressKey) Complete(ctx context.Context) error {
 	// Record time to completion
 	ttcLabels := o.baseLabels()
 	ttcLabels["priority_class"] = priorityClass(o.priority)
-	ttcLabels["status"] = "success"
+	ttcLabels["status"] = statusSuccess
 	mTimeToCompletion.With(ttcLabels).Observe(time.Now().UTC().Sub(o.attrs.Created).Seconds())
 
 	// Best-effort delete of the dead-letter object, if it exists.
@@ -1117,12 +1122,14 @@ func (o *inProgressKey) Complete(ctx context.Context) error {
 			// lease object must be left intact.
 			clog.WarnContextf(ctx, "Complete: lost ownership of key %q, skipping delete: %v",
 				strings.TrimPrefix(o.attrs.Name, inProgressPrefix), err)
+			mCompletions.With(completionLabels(o.baseLabels(), statusSuccess)).Inc()
 			return nil
 		}
 		clog.ErrorContextf(ctx, "Complete: failed to delete in-progress object for key %q: %v",
 			strings.TrimPrefix(o.attrs.Name, inProgressPrefix), err)
 		return err
 	}
+	mCompletions.With(completionLabels(o.baseLabels(), statusSuccess)).Inc()
 	return nil
 }
 
@@ -1210,7 +1217,7 @@ func (o *inProgressKey) DeadletterWithOptions(ctx context.Context, opts workqueu
 	// Record time to completion for dead-lettered task
 	ttcLabels := o.baseLabels()
 	ttcLabels["priority_class"] = priorityClass(o.priority)
-	ttcLabels["status"] = "dead-lettered"
+	ttcLabels["status"] = statusDeadLettered
 	mTimeToCompletion.With(ttcLabels).Observe(time.Now().UTC().Sub(o.attrs.Created).Seconds())
 
 	// Create the dead letter entry. An entry left by an earlier move that was
@@ -1288,11 +1295,13 @@ func (o *inProgressKey) DeadletterWithOptions(ctx context.Context, opts workqueu
 					return fmt.Errorf("failed to restore queued copy: %w", err)
 				}
 			}
+			mCompletions.With(completionLabels(o.baseLabels(), statusDeadLettered)).Inc()
 			return nil
 		}
 		clog.WarnContextf(ctx, "Deadletter: failed to delete in-progress object for key %q: %v", key, err)
 		return err
 	}
+	mCompletions.With(completionLabels(o.baseLabels(), statusDeadLettered)).Inc()
 	return nil
 }
 

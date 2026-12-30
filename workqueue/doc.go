@@ -26,6 +26,7 @@ SPDX-License-Identifier: Apache-2.0
 //   - workqueue_attempts_at_completion: The number of attempts for successfully completed tasks
 //   - workqueue_dead_lettered_keys: The number of keys currently in the dead letter queue
 //   - workqueue_capacity_aware_enumeration_errors_total: Failed bounded dead-letter or queued-depth reads while dispatch was at capacity
+//   - workqueue_completions_total: The number of final outcomes reached by keys, by status (success or dead-lettered). A key counts more than once when another attempt takes it over while it finishes
 //   - workqueue_time_to_completion_seconds: The time from first queue to final outcome (success or dead-letter). The metric captures the full lifecycle duration including all retry attempts and backoff delays.
 //
 // All metrics include service_name and revision_name labels. Additional labels vary by metric.

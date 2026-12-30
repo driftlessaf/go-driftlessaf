@@ -157,6 +157,13 @@ var (
 		},
 		[]string{"service_name", "revision_name", "queue_name"},
 	)
+	mCompletions = promauto.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "workqueue_completions_total",
+			Help: "The number of final outcomes reached by keys, by status (success or dead-lettered). A key counts more than once when another attempt takes it over while it finishes.",
+		},
+		[]string{"service_name", "revision_name", "queue_name", "status"},
+	)
 	mTimeToCompletion = promauto.NewHistogramVec(
 		prometheus.HistogramOpts{
 			Name:    "workqueue_time_to_completion_seconds",
@@ -293,4 +300,16 @@ func depthLabels(queueName string) prometheus.Labels {
 // priorityClass converts a priority value to a priority class label.
 func priorityClass(priority int64) string {
 	return fmt.Sprintf("%dxx", priority/100)
+}
+
+// Values of the status label on the final-outcome metrics.
+const (
+	statusSuccess      = "success"
+	statusDeadLettered = "dead-lettered"
+)
+
+// completionLabels adds status to base and returns base.
+func completionLabels(base prometheus.Labels, status string) prometheus.Labels {
+	base["status"] = status
+	return base
 }

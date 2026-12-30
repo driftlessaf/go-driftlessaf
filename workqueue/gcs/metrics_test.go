@@ -8,10 +8,12 @@ package gcs
 import (
 	"fmt"
 	"maps"
+	"math/rand/v2"
 	"net/http"
 	"slices"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 )
@@ -128,6 +130,54 @@ func TestEnumerateQueuedKeysByPriorityClass(t *testing.T) {
 	if got := queueSeries(t, mQueuedKeysByPriorityClass, queueName); got != 2 {
 		t.Errorf("series after drain: got = %d, want = 2", got)
 	}
+}
+
+func TestNewWorkQueueStartsCompletionsAtZero(t *testing.T) {
+	queueName := fmt.Sprintf("test-%d", rand.Int64())
+	NewWorkQueue(newTestClient(t, &fakeGCS{}), 10, WithName(queueName))
+
+	want := map[string]float64{"success": 0, "dead-lettered": 0}
+	if diff := cmp.Diff(want, gatheredCompletions(t, queueName)); diff != "" {
+		t.Errorf("completions by status: (-want, +got) = %s", diff)
+	}
+}
+
+// checkCompletions compares the completions counted for key's queue. A status
+// without a series counts as 0.
+func checkCompletions(t *testing.T, key *inProgressKey, wantSuccess, wantDeadLettered float64) {
+	t.Helper()
+	got := gatheredCompletions(t, key.queueName)
+	for status, want := range map[string]float64{"success": wantSuccess, "dead-lettered": wantDeadLettered} {
+		if got[status] != want {
+			t.Errorf("%s completions: got = %v, want = %v", status, got[status], want)
+		}
+	}
+}
+
+// gatheredCompletions reads workqueue_completions_total by status for one
+// queue. It spells out the exported names, because SLO filters select on them.
+func gatheredCompletions(t *testing.T, queueName string) map[string]float64 {
+	t.Helper()
+	families, err := prometheus.DefaultGatherer.Gather()
+	if err != nil {
+		t.Fatalf("Gather() = %v", err)
+	}
+	got := make(map[string]float64, 2)
+	for _, family := range families {
+		if family.GetName() != "workqueue_completions_total" {
+			continue
+		}
+		for _, metric := range family.GetMetric() {
+			labels := make(map[string]string, len(metric.GetLabel()))
+			for _, l := range metric.GetLabel() {
+				labels[l.GetName()] = l.GetValue()
+			}
+			if labels["queue_name"] == queueName {
+				got[labels["status"]] = metric.GetCounter().GetValue()
+			}
+		}
+	}
+	return got
 }
 
 // Alerts and SLOs select on these bucket edges, so an edge that disappears

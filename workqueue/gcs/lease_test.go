@@ -998,12 +998,15 @@ func TestCompletePinsDelete(t *testing.T) {
 		name         string
 		deleteStatus int
 		wantErr      bool
+		wantCounted  float64
 	}{{
 		name:         "deletes own generation",
 		deleteStatus: http.StatusNoContent,
+		wantCounted:  1,
 	}, {
 		name:         "skips delete when ownership lost",
 		deleteStatus: http.StatusPreconditionFailed,
+		wantCounted:  1,
 	}, {
 		name:         "surfaces transient errors",
 		deleteStatus: http.StatusServiceUnavailable,
@@ -1029,11 +1032,13 @@ func TestCompletePinsDelete(t *testing.T) {
 				return http.StatusInternalServerError, errorJSON(http.StatusInternalServerError)
 			}
 			oip := newTestKey(t, newTestClient(t, f), key, gen, 1)
+			oip.queueName = key
 
 			err := oip.Complete(t.Context())
 			if gotErr := err != nil; gotErr != test.wantErr {
 				t.Fatalf("Complete() = %v, want error = %v", err, test.wantErr)
 			}
+			checkCompletions(t, oip, test.wantCounted, 0)
 			del, ok := findCall(f.recorded(), http.MethodDelete, "/o/"+inProgressPrefix+key)
 			if !ok {
 				t.Fatal("in-progress delete call: got = none, want = one")
@@ -1098,10 +1103,12 @@ func TestDeadletterPinsGenerations(t *testing.T) {
 			return http.StatusInternalServerError, errorJSON(http.StatusInternalServerError)
 		}
 		oip := newTestKey(t, newTestClient(t, f), key, rand.Int64N(1<<40)+1, 1)
+		oip.queueName = key
 
 		if err := oip.Deadletter(t.Context()); !errors.Is(err, workqueue.ErrDeadletterSkipped) {
 			t.Fatalf("Deadletter() = %v, want ErrDeadletterSkipped", err)
 		}
+		checkCompletions(t, oip, 0, 0)
 		if _, ok := findCall(f.recorded(), http.MethodDelete, "/o/"); ok {
 			t.Error("delete call: got = one, want = none (must not touch the new owner's object)")
 		}
@@ -1176,14 +1183,16 @@ func TestDeadletterPinsGenerations(t *testing.T) {
 // plain Deadletter neither reads nor deletes the copy.
 func TestDeadletterAbsorbsQueuedCopy(t *testing.T) {
 	for _, test := range []struct {
-		name         string
-		plain        bool // plain Deadletter, without AbsorbQueued
-		queuedAbsent bool
-		getStatus    int
-		queuedStatus int
-		wantErr      bool
-		wantRewrite  bool
-		wantDeletes  []string
+		name             string
+		plain            bool // plain Deadletter, without AbsorbQueued
+		queuedAbsent     bool
+		getStatus        int
+		copyStatus       int // scripted failure for the dead-letter copy, if any
+		queuedStatus     int
+		inProgressStatus int // scripted failure for the in-progress delete, if any
+		wantErr          bool
+		wantRewrite      bool
+		wantDeletes      []string
 	}{
 		{name: "deletes the copy, then the in-progress object", queuedStatus: http.StatusNoContent, wantRewrite: true, wantDeletes: []string{"queued", "in-progress"}},
 		{name: "leaves a newer copy that replaced the one read", queuedStatus: http.StatusPreconditionFailed, wantRewrite: true, wantDeletes: []string{"queued", "in-progress"}},
@@ -1191,6 +1200,8 @@ func TestDeadletterAbsorbsQueuedCopy(t *testing.T) {
 		{name: "keeps the in-progress object when the copy survives", queuedStatus: http.StatusForbidden, wantErr: true, wantRewrite: true, wantDeletes: []string{"queued"}},
 		{name: "skips the delete when no copy was queued", queuedAbsent: true, wantRewrite: true, wantDeletes: []string{"in-progress"}},
 		{name: "moves nothing when the copy can't be read", getStatus: http.StatusForbidden, wantErr: true},
+		{name: "deletes nothing when the dead-letter copy fails", copyStatus: http.StatusServiceUnavailable, wantErr: true, wantRewrite: true},
+		{name: "reports an in-progress delete that failed", queuedStatus: http.StatusNoContent, inProgressStatus: http.StatusServiceUnavailable, wantErr: true, wantRewrite: true, wantDeletes: []string{"queued", "in-progress"}},
 		{name: "plain dead-letter leaves the copy", plain: true, wantRewrite: true, wantDeletes: []string{"in-progress"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -1208,6 +1219,9 @@ func TestDeadletterAbsorbsQueuedCopy(t *testing.T) {
 					}
 					return http.StatusOK, objectJSON(queuedPrefix+key, queuedGen, 1)
 				case call.method == http.MethodPost && strings.Contains(call.path, "/rewriteTo/"):
+					if test.copyStatus != 0 {
+						return test.copyStatus, errorJSON(test.copyStatus)
+					}
 					return http.StatusOK, rewriteJSON(deadLetterPrefix+key, rand.Int64N(1<<40)+1)
 				case call.method == http.MethodDelete && strings.Contains(call.path, "/o/"+queuedPrefix+key):
 					if test.queuedStatus == http.StatusNoContent {
@@ -1215,11 +1229,15 @@ func TestDeadletterAbsorbsQueuedCopy(t *testing.T) {
 					}
 					return test.queuedStatus, errorJSON(test.queuedStatus)
 				case call.method == http.MethodDelete && strings.Contains(call.path, "/o/"+inProgressPrefix+key):
+					if test.inProgressStatus != 0 {
+						return test.inProgressStatus, errorJSON(test.inProgressStatus)
+					}
 					return http.StatusNoContent, ""
 				}
 				return http.StatusInternalServerError, errorJSON(http.StatusInternalServerError)
 			}
 			oip := newTestKey(t, newTestClient(t, f), key, rand.Int64N(1<<40)+1, 1)
+			oip.queueName = key
 
 			var err error
 			if test.plain {
@@ -1229,6 +1247,12 @@ func TestDeadletterAbsorbsQueuedCopy(t *testing.T) {
 			}
 			if gotErr := err != nil; gotErr != test.wantErr {
 				t.Fatalf("Deadletter(plain=%t) = %v, want error = %t", test.plain, err, test.wantErr)
+			}
+			// A failed move is retried, so counting it would count the key twice.
+			if test.wantErr {
+				checkCompletions(t, oip, 0, 0)
+			} else {
+				checkCompletions(t, oip, 0, 1)
 			}
 			if _, got := findCall(f.recorded(), http.MethodGet, "/o/"+queuedPrefix+key); got == test.plain {
 				t.Errorf("queued copy read: got = %t, want = %t", got, !test.plain)
@@ -1357,12 +1381,18 @@ func TestDeadletterRestoresAbsorbedCopy(t *testing.T) {
 				return http.StatusInternalServerError, errorJSON(http.StatusInternalServerError)
 			}
 			oip := newObservedKey(newTestClient(t, f), key, gen, metagen)
+			oip.queueName = key
 			attempts := strconv.Itoa(rand.IntN(1000) + 2)
 			oip.attrs.Metadata[attemptsMetadataKey] = attempts
 
 			err := oip.DeadletterWithOptions(t.Context(), workqueue.DeadletterOptions{AbsorbQueued: true})
 			if gotErr := err != nil; gotErr != test.wantErr {
 				t.Fatalf("DeadletterWithOptions() = %v, want error = %t", err, test.wantErr)
+			}
+			if test.wantErr {
+				checkCompletions(t, oip, 0, 0)
+			} else {
+				checkCompletions(t, oip, 0, 1)
 			}
 
 			var upload gcsCall
