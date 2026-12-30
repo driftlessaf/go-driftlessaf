@@ -90,6 +90,15 @@ const (
 	// coalesced onto it, forever.
 	DefaultInstallLookupTimeout = 30 * time.Second
 
+	// tokenMintTimeout bounds one mint of an installation token, not the wait of
+	// a caller. Callers of a token source take turns, and each mints for itself
+	// when the one before it failed, so while GitHub hangs a caller behind k
+	// others can wait k+1 times this long. A caller cannot leave earlier: Token
+	// takes no context. Only the end of the context that the source was made
+	// with ends the mints. Without a limit, a hung GitHub would block all of
+	// them forever.
+	tokenMintTimeout = 30 * time.Second
+
 	// DefaultInstallLookupNegativeTTL is how long an ErrNoInstallation
 	// answer is remembered. Short, because the common cause of a miss is an
 	// install that is happening right now; long enough that a burst of
@@ -563,7 +572,9 @@ func (ts *appTokenSource) Token() (*oauth2.Token, error) {
 func (ts *appTokenSource) read(itr *ghinstallation.Transport) (string, time.Time, error) {
 	ts.readMu.Lock()
 	defer ts.readMu.Unlock()
-	tok, err := itr.Token(ts.ctx)
+	ctx, cancel := context.WithTimeout(ts.ctx, tokenMintTimeout)
+	defer cancel()
+	tok, err := itr.Token(ctx)
 	if err != nil {
 		return "", time.Time{}, err
 	}
