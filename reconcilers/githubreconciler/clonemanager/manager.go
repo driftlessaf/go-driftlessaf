@@ -255,7 +255,8 @@ func New(ctx context.Context, tokenSource oauth2.TokenSource, identity string, s
 
 // Lease hydrates a clone for the supplied GitHub resource and returns a Lease
 // handle. For Path resources, it uses res.Ref; for Issue resources, it defaults
-// to "main". Callers must invoke Return to release the clone back to the pool.
+// to "main". Callers must invoke Return to release the clone back to the pool,
+// or Discard to delete it.
 func (m *Manager) Lease(ctx context.Context, res *githubreconciler.Resource) (*Lease, error) {
 	if res == nil {
 		return nil, errors.New("resource cannot be nil")
@@ -278,7 +279,8 @@ func (m *Manager) Lease(ctx context.Context, res *githubreconciler.Resource) (*L
 // "feature-branch") that will be fetched and checked out.
 // By default it fetches with depth 1. Use WithCommitDepth to fetch deeper
 // history for commit walking (e.g., list_commits).
-// Callers must invoke Return to release the clone back to the pool.
+// Callers must invoke Return to release the clone back to the pool, or Discard
+// to delete it.
 func (m *Manager) LeaseRef(ctx context.Context, res *githubreconciler.Resource, ref string, opts ...LeaseOption) (*Lease, error) {
 	o := leaseOptions{depth: gitFetchDepth}
 	for _, opt := range opts {
@@ -1137,7 +1139,7 @@ func (l *Lease) WorkingTree() string {
 }
 
 // Root returns the lease's working tree as an [os.Root]. The lease owns it:
-// callers must not close it, and it is invalid once Return is called.
+// callers must not close it, and it is invalid once Return or Discard is called.
 func (l *Lease) Root() *os.Root {
 	return l.clone.root
 }
@@ -1159,6 +1161,20 @@ func (l *Lease) PathExists() bool {
 // change history.
 func (l *Lease) BaseCommit() plumbing.Hash {
 	return l.baseCommit
+}
+
+// Discard deletes the clone instead of returning it to the pool.
+//
+// Use it in place of [Lease.Return] when the caller has grown the clone's
+// object store, for example by deepening its history. Return resets the working
+// tree but keeps every object, so the pool would hold that growth. The lease is
+// invalid afterwards.
+func (l *Lease) Discard() {
+	l.manager.discardClone(l.clone)
+	l.clone = nil
+	l.manager = nil
+	l.sha = ""
+	l.pathExists = false
 }
 
 // Return resets the working tree and places the clone back into the manager's

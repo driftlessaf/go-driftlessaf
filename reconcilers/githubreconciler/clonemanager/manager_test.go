@@ -1671,6 +1671,51 @@ func testFIFOPoolBehavior(t *testing.T, opts ...Option) {
 	_ = reacquired3.Return(ctx)
 }
 
+func TestDiscardDeletesClone(t *testing.T) { forEachBackend(t, testDiscardDeletesClone) }
+
+func testDiscardDeletesClone(t *testing.T, opts ...Option) {
+	ctx := t.Context()
+
+	mgr, err := New(ctx, staticTokenSource(""), "clonemanager-test", nil, opts...)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	repoDir, _ := initTestRepo(t)
+
+	res := &githubreconciler.Resource{
+		Owner: "tests",
+		Repo:  repoDir,
+		Ref:   "master",
+		Path:  filepath.ToSlash(filepath.Join("packages", "foo.yaml")),
+		Type:  githubreconciler.ResourceTypePath,
+	}
+
+	repoURL = func(*githubreconciler.Resource) string { return repoDir }
+	t.Cleanup(func() { repoURL = defaultRemoteURL })
+
+	lease, err := mgr.Lease(ctx, res)
+	if err != nil {
+		t.Fatalf("Lease: %v", err)
+	}
+	dir := lease.WorkingTree()
+	lease.Discard()
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("discarded clone: got err = %v, want it deleted", err)
+	}
+
+	next, err := mgr.Lease(ctx, res)
+	if err != nil {
+		t.Fatalf("Lease after Discard: %v", err)
+	}
+	if got := next.WorkingTree(); got == dir {
+		t.Errorf("working tree after Discard: got = %s, want a fresh clone", got)
+	}
+	if err := next.Return(ctx); err != nil {
+		t.Fatalf("Return: %v", err)
+	}
+}
+
 func TestMaxIdleDiscardsReturnedClone(t *testing.T) {
 	forEachBackend(t, testMaxIdleDiscardsReturnedClone)
 }
