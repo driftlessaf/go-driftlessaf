@@ -22,6 +22,7 @@ import (
 )
 
 var errRecoveryHeld = errors.New("PR is held for CI recovery")
+var errRecoveryBudget = errors.New("repair budget cannot fit a head refresh")
 
 func (r *PRReconciler[Req, Resp, CB]) recoverMissingChecks(ctx context.Context, res *githubreconciler.Resource, session *changemanager.Session[PRData[Req]], gh *github.Client) (bool, error) {
 	// Review bodies are head-bound. Let the fixer consume them before a
@@ -33,7 +34,7 @@ func (r *PRReconciler[Req, Resp, CB]) recoverMissingChecks(ctx context.Context, 
 		// Keep manual drafts from advertising readiness, even when CI is green.
 		return !session.State().HasFindings(), nil
 	}
-	missing, held, err := missingRequiredChecks(ctx, gh, res.Owner, res.Repo, res.Ref, session.HeadSHA())
+	missing, held, err := missingRequiredChecks(ctx, gh, res.Owner, res.Repo, res.Ref, session.HeadSHA(), false)
 	if err != nil || len(missing) == 0 {
 		return false, err
 	}
@@ -56,7 +57,7 @@ func (r *PRReconciler[Req, Resp, CB]) recoverMissingChecks(ctx context.Context, 
 		}
 		return true, workqueue.RequeueAfter(wait)
 	}
-	if strings.TrimSpace(commit.GetCommit().GetMessage()) == clonemanager.RefreshCommitMessage {
+	if strings.HasPrefix(strings.TrimSpace(commit.GetCommit().GetMessage()), clonemanager.RefreshCommitMessage+"\n") {
 		log.Warn("Required CI is still missing after a head refresh; leaving the head intact")
 		return !session.State().HasFindings(), nil
 	}
@@ -70,7 +71,13 @@ func (r *PRReconciler[Req, Resp, CB]) recoverMissingChecks(ctx context.Context, 
 	if err != nil || !owned {
 		return true, err
 	}
-	err = r.refreshMissingChecks(ctx, res, session, gh)
+	err = r.refreshManagedHead(ctx, res, session, gh, false)
+	if errors.Is(err, errRecoveryBudget) {
+		if session.State().HasFindings() {
+			return false, nil
+		}
+		return true, workqueue.RequeueAfter(time.Hour)
+	}
 	if errors.Is(err, errRecoveryHeld) {
 		return true, nil
 	}
@@ -82,7 +89,7 @@ func (r *PRReconciler[Req, Resp, CB]) checkRecoveryPR(ctx context.Context, res *
 	if err != nil {
 		return err
 	}
-	if pr.GetDraft() {
+	if pr.GetDraft() || hasLabel(pr, r.identity+"/turn-limit") {
 		return errRecoveryHeld
 	}
 	return r.validateManagedPR(res, session, pr)
@@ -101,32 +108,54 @@ func (r *PRReconciler[Req, Resp, CB]) validateManagedPR(res *githubreconciler.Re
 	return nil
 }
 
-func (r *PRReconciler[Req, Resp, CB]) refreshMissingChecks(ctx context.Context, res *githubreconciler.Resource, session *changemanager.Session[PRData[Req]], gh *github.Client) error {
+func (r *PRReconciler[Req, Resp, CB]) recoverComparison(ctx context.Context, res *githubreconciler.Resource, session *changemanager.Session[PRData[Req]], gh *github.Client) error {
+	if session.IsDraft() || session.HasUnresolvedReviews() || session.State().HasPendingChecks() || session.HasTurnLimitLabel() {
+		return workqueue.RequeueAfter(time.Hour)
+	}
+	_, held, err := missingRequiredChecks(ctx, gh, res.Owner, res.Repo, res.Ref, session.HeadSHA(), true)
+	if err != nil {
+		return err
+	}
+	if held {
+		return workqueue.RequeueAfter(time.Minute)
+	}
+	prRes := *res
+	prRes.Number = session.PRNumber()
+	owned, err := r.viewerOwnsPR(ctx, gh, &prRes)
+	if err != nil || !owned {
+		return err
+	}
+	err = r.refreshManagedHead(ctx, res, session, gh, true)
+	if errors.Is(err, errRecoveryHeld) || errors.Is(err, errRecoveryBudget) {
+		return workqueue.RequeueAfter(time.Hour)
+	}
+	return err
+}
+
+func (r *PRReconciler[Req, Resp, CB]) refreshManagedHead(ctx context.Context, res *githubreconciler.Resource, session *changemanager.Session[PRData[Req]], gh *github.Client, comparisonOnly bool) error {
+	if !r.mode.ShouldFix() && !r.mode.IsConfig() {
+		return errRecoveryHeld
+	}
 	if err := r.checkRecoveryPR(ctx, res, session, gh); err != nil {
 		return err
 	}
 	branch := r.identity + "/" + githubreconciler.PathToBranchSuffix(res.Path)
-	base, _, err := gh.Repositories.GetBranch(ctx, res.Owner, res.Repo, res.Ref, 0)
+	plan, err := readRefreshPlan(ctx, res, session.HeadSHA(), gh)
 	if err != nil {
 		return err
 	}
-	baseSHA := base.GetCommit().GetSHA()
-	if !plumbing.IsHash(baseSHA) {
-		return errors.New("base branch has no valid SHA")
-	}
-	comparison, _, err := gh.Repositories.CompareCommits(ctx, res.Owner, res.Repo, baseSHA, session.HeadSHA(), nil)
-	if err != nil {
-		return fmt.Errorf("compare recovery heads: %w", err)
-	}
-	mergeBase := comparison.GetMergeBaseCommit().GetSHA()
-	if !plumbing.IsHash(mergeBase) {
-		return errors.New("comparison has no valid merge-base")
+	if !session.CanAddCommits(plan.count, clonemanager.RefreshCommitCount) {
+		clog.WarnContext(ctx, "CI head refresh cannot fit the remaining repair budget", "pr", session.PRNumber(), "head_sha", session.HeadSHA(), "commit_count", plan.count, "refresh_commits", clonemanager.RefreshCommitCount)
+		if session.CanAddCommits(plan.count, 1) {
+			return errRecoveryBudget
+		}
+		return errRecoveryHeld
 	}
 	mgr, err := r.cloneMeta.Get(res.Owner, res.Repo)
 	if err != nil {
 		return err
 	}
-	lease, err := mgr.LeaseRef(ctx, res, branch, clonemanager.WithBaseCommit(plumbing.NewHash(mergeBase)))
+	lease, err := mgr.LeaseRef(ctx, res, branch, clonemanager.WithBaseCommit(plan.mergeBase))
 	if err != nil {
 		return err
 	}
@@ -148,8 +177,8 @@ func (r *PRReconciler[Req, Resp, CB]) refreshMissingChecks(ctx context.Context, 
 			return err
 		}
 	}
-	err = lease.RefreshBranch(ctx, branch, plumbing.NewHash(baseSHA), plumbing.NewHash(mergeBase), func(ctx context.Context) error {
-		return r.checkRecoveryReady(ctx, res, session, gh)
+	err = lease.RefreshBranch(ctx, branch, plan.base, plan.mergeBase, func(ctx context.Context) error {
+		return r.checkRecoveryReady(ctx, res, session, gh, comparisonOnly, plan.count)
 	})
 	if err == nil {
 		clog.InfoContext(ctx, "Refreshed managed head to restore CI", "pr", session.PRNumber(), "head_sha", lease.PushedHead())
@@ -157,12 +186,12 @@ func (r *PRReconciler[Req, Resp, CB]) refreshMissingChecks(ctx context.Context, 
 	return err
 }
 
-func (r *PRReconciler[Req, Resp, CB]) checkRecoveryReady(ctx context.Context, res *githubreconciler.Resource, session *changemanager.Session[PRData[Req]], gh *github.Client) error {
-	missing, held, err := missingRequiredChecks(ctx, gh, res.Owner, res.Repo, res.Ref, session.HeadSHA())
+func (r *PRReconciler[Req, Resp, CB]) checkRecoveryReady(ctx context.Context, res *githubreconciler.Resource, session *changemanager.Session[PRData[Req]], gh *github.Client, comparisonOnly bool, count int) error {
+	missing, held, err := missingRequiredChecks(ctx, gh, res.Owner, res.Repo, res.Ref, session.HeadSHA(), comparisonOnly)
 	if err != nil {
 		return err
 	}
-	if len(missing) == 0 || held {
+	if (!comparisonOnly && len(missing) == 0) || held {
 		return workqueue.RequeueAfter(time.Minute)
 	}
 	fresh, err := r.changeManager.NewSession(ctx, gh, res)
@@ -175,8 +204,55 @@ func (r *PRReconciler[Req, Resp, CB]) checkRecoveryReady(ctx context.Context, re
 	if fresh.State().HasPendingChecks() {
 		return workqueue.RequeueAfter(time.Minute)
 	}
-	if fresh.HasUnresolvedReviews() || fresh.ShouldSkip() || fresh.IsDraft() {
+	if fresh.HasUnresolvedReviews() || fresh.ShouldSkip() || fresh.IsDraft() || !fresh.CanAddCommits(count, clonemanager.RefreshCommitCount) {
 		return errRecoveryHeld
 	}
 	return r.checkRecoveryPR(ctx, res, session, gh)
+}
+
+// refreshPlan is bound to immutable default-branch and PR head objects.
+type refreshPlan struct {
+	base, mergeBase plumbing.Hash
+	count           int
+}
+
+func readRefreshPlan(ctx context.Context, res *githubreconciler.Resource, head string, gh *github.Client) (refreshPlan, error) {
+	base, _, err := gh.Repositories.GetBranch(ctx, res.Owner, res.Repo, res.Ref, 0)
+	if err != nil {
+		return refreshPlan{}, err
+	}
+	baseSHA := base.GetCommit().GetSHA()
+	if !plumbing.IsHash(baseSHA) {
+		return refreshPlan{}, errors.New("base branch has no valid SHA")
+	}
+	comparison, _, err := gh.Repositories.CompareCommits(ctx, res.Owner, res.Repo, baseSHA, head, nil)
+	if err != nil {
+		return refreshPlan{}, fmt.Errorf("compare recovery heads: %w", err)
+	}
+	mergeBase := comparison.GetMergeBaseCommit().GetSHA()
+	if !plumbing.IsHash(mergeBase) || comparison.AheadBy == nil || comparison.GetAheadBy() < 0 {
+		return refreshPlan{}, errors.New("comparison has no valid merge-base or commit count")
+	}
+	if mergeBase == baseSHA {
+		return refreshPlan{}, workqueue.RequeueAfter(time.Hour)
+	}
+	baseCommit, _, err := gh.Repositories.GetCommit(ctx, res.Owner, res.Repo, baseSHA, nil)
+	if err != nil {
+		return refreshPlan{}, fmt.Errorf("read refresh base: %w", err)
+	}
+	if len(baseCommit.Parents) == 0 || !plumbing.IsHash(baseCommit.Parents[0].GetSHA()) {
+		return refreshPlan{}, errors.New("refresh base has no first parent")
+	}
+	anchor := baseCommit.Parents[0].GetSHA()
+	if anchor != mergeBase {
+		ancestry, _, err := gh.Repositories.CompareCommits(ctx, res.Owner, res.Repo, mergeBase, anchor, nil)
+		if err != nil {
+			return refreshPlan{}, err
+		}
+		if ancestry.GetMergeBaseCommit().GetSHA() != mergeBase {
+			return refreshPlan{}, errors.New("refresh anchor does not contain the merge-base")
+		}
+	}
+	count := comparison.GetAheadBy()
+	return refreshPlan{base: plumbing.NewHash(baseSHA), mergeBase: plumbing.NewHash(mergeBase), count: count}, nil
 }

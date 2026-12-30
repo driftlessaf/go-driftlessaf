@@ -901,3 +901,43 @@ func TestSessionStateLabelAccessors(t *testing.T) {
 		})
 	}
 }
+
+func TestCanAddMaintenanceCommits(t *testing.T) {
+	for _, tc := range []struct {
+		name                                                       string
+		sessionCount, count, additional, limit, baseline, nonMerge int
+		dynamic, excludes, held, gaveUp, want                      bool
+	}{
+		{name: "two commits fit exactly", sessionCount: 8, count: 8, additional: 2, limit: 10, want: true},
+		{name: "two commits exceed remaining budget", sessionCount: 9, count: 9, additional: 2, limit: 10},
+		{name: "one commit fits", sessionCount: 9, count: 9, additional: 1, limit: 10, want: true},
+		{name: "corrected comparison uses actual count", sessionCount: 9213, count: 4, additional: 2, limit: 10, want: true},
+		{name: "dynamic budget retains baseline", sessionCount: 14, count: 14, additional: 2, limit: 10, baseline: 6, dynamic: true, want: true},
+		{name: "dynamic budget cannot exceed limit", sessionCount: 15, count: 15, additional: 2, limit: 10, baseline: 6, dynamic: true},
+		{name: "inflated baseline cannot mint budget", sessionCount: 9213, count: 4, additional: 2, limit: 10, baseline: 9200, dynamic: true},
+		{name: "negative baseline refused", count: 4, additional: 1, limit: 10, baseline: -1, dynamic: true},
+		{name: "turn limit retained", sessionCount: 4, count: 4, additional: 1, limit: 10, held: true},
+		{name: "give up status does not block maintenance", sessionCount: 4, count: 4, additional: 1, limit: 10, gaveUp: true, want: true},
+		{name: "unlimited policy", count: 4, additional: 2, want: true},
+		{name: "missing count refused", count: -1, additional: 1},
+		{name: "nonpositive cost refused", count: 4, additional: 0},
+		{name: "nonmerge policy retains its known count", sessionCount: 14, count: 14, nonMerge: 8, additional: 2, limit: 10, excludes: true, want: true},
+		{name: "nonmerge count cannot be reused with a different comparison", sessionCount: 9213, count: 4, nonMerge: 3, additional: 2, limit: 10, excludes: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &Session[any]{manager: &CM[any]{identity: "factory", maxCommits: tc.limit, dynamicCommitBudget: tc.dynamic, excludeMergeCommitsFromBudget: tc.excludes}, prNumber: 1, commitCount: tc.sessionCount, budgetCommits: tc.nonMerge, meta: metadata{CommitBudgetBaseline: tc.baseline}}
+			if tc.held {
+				s.prLabels = []string{"factory/turn-limit"}
+			}
+			if tc.gaveUp {
+				s.prLabels = []string{"factory/too-hard-need-human"}
+			}
+			if got := s.CanAddCommits(tc.count, tc.additional); got != tc.want {
+				t.Errorf("CanAddCommits: got %t, want %t", got, tc.want)
+			}
+			if s.meta.CommitBudgetBaseline != tc.baseline || s.commitCount != tc.sessionCount {
+				t.Fatal("maintenance changed the existing budget")
+			}
+		})
+	}
+}

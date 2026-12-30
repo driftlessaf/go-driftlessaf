@@ -26,7 +26,10 @@ func TestMissingRequiredChecks(t *testing.T) {
 		name, runs, statuses   string
 		want                   []string
 		held, readError, paged bool
+		observeAll, noRequired bool
 	}{
+		{name: "optional protected check holds comparison recovery", noRequired: true, observeAll: true, runs: `[{"name":"plan","status":"completed","conclusion":"action_required"}]`, statuses: `[]`, held: true},
+		{name: "legacy pending status holds fully registered comparison recovery", observeAll: true, runs: `[{"name":"classic","app":{"id":15368},"status":"completed","conclusion":"success"},{"name":"ruleset","app":{"id":42},"status":"completed","conclusion":"success"}]`, statuses: `[{"context":"other","state":"pending"}]`, held: true},
 		{name: "classic and ruleset checks absent", runs: `[]`, statuses: `[]`, want: []string{"classic", "ruleset"}},
 		{name: "all registered", runs: `[{"name":"classic","app":{"id":15368},"status":"completed","conclusion":"success"},{"name":"ruleset","app":{"id":42},"status":"completed","conclusion":"failure"}]`, statuses: `[]`},
 		{name: "wrong publisher", runs: `[{"name":"classic","app":{"id":99},"status":"completed"}]`, statuses: `[]`, want: []string{"classic", "ruleset"}},
@@ -42,9 +45,17 @@ func TestMissingRequiredChecks(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			mux := http.NewServeMux()
 			mux.HandleFunc("GET /repos/owner/repo/branches/main", func(w http.ResponseWriter, _ *http.Request) {
+				if tc.noRequired {
+					io.WriteString(w, `{}`)
+					return
+				}
 				_, _ = io.WriteString(w, `{"protection":{"required_status_checks":{"checks":[{"context":"classic","app_id":15368}]}}}`)
 			})
 			mux.HandleFunc("GET /repos/owner/repo/rules/branches/main", func(w http.ResponseWriter, req *http.Request) {
+				if tc.noRequired {
+					io.WriteString(w, `[]`)
+					return
+				}
 				if tc.readError {
 					w.WriteHeader(http.StatusForbidden)
 					return
@@ -76,7 +87,7 @@ func TestMissingRequiredChecks(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, held, err := missingRequiredChecks(t.Context(), gh, "owner", "repo", "main", "head")
+			got, held, err := missingRequiredChecks(t.Context(), gh, "owner", "repo", "main", "head", tc.observeAll)
 			if (err != nil) != tc.readError || !slices.Equal(got, tc.want) || held != tc.held {
 				t.Fatalf("got %v, held %t, %v; want %v, held %t, error %t", got, held, err, tc.want, tc.held, tc.readError)
 			}
@@ -99,13 +110,13 @@ func TestMissingChecksDoNotReadAsGreen(t *testing.T) {
 		{name: "missing checks wait for initial CI", runs: `[]`, wantRequeue: true},
 		{name: "fresh failed CI proceeds to repair", runs: `[{"name":"failed","status":"completed","conclusion":"failure"}]`, ciFindings: true},
 		{name: "failed CI repairs while a plan is held", runs: `[{"name":"failed","status":"completed","conclusion":"failure"},{"name":"plan","status":"completed","conclusion":"action_required"}]`, ciFindings: true},
-		{name: "expired refresh with failed CI proceeds to repair", runs: `[{"name":"failed","status":"completed","conclusion":"failure"}]`, message: clonemanager.RefreshCommitMessage, oldHead: true, ciFindings: true},
+		{name: "expired refresh with failed CI proceeds to repair", runs: `[{"name":"failed","status":"completed","conclusion":"failure"}]`, message: clonemanager.RefreshCommitMessage + "\n\nRefresh-Base: 1111111111111111111111111111111111111111", oldHead: true, ciFindings: true},
 		{name: "draft is a hold before recovery reads", runs: `[]`, initialDraft: true},
 		{name: "green draft does not advertise readiness", runs: `[{"name":"build","status":"completed","conclusion":"success"}]`, initialDraft: true, greenCI: true},
 		{name: "completed checks remain green", runs: `[{"name":"build","status":"completed","conclusion":"success"}]`, wantReady: true, greenCI: true},
 		{name: "human approval hold", runs: `[{"name":"plan","status":"completed","conclusion":"action_required"}]`},
 		{name: "fresh refresh head waits for CI", runs: `[]`, message: clonemanager.RefreshCommitMessage, wantRequeue: true},
-		{name: "expired refresh head is not refreshed again", runs: `[]`, message: clonemanager.RefreshCommitMessage, oldHead: true},
+		{name: "expired refresh head is not refreshed again", runs: `[]`, message: clonemanager.RefreshCommitMessage + "\n\nRefresh-Base: 1111111111111111111111111111111111111111", oldHead: true},
 		{name: "CI arriving before push stops recovery", runs: `[]`, finalRuns: `[{"name":"build","status":"in_progress"}]`, wantRequeue: true},
 		{name: "plan hold arriving before push stops recovery", runs: `[]`, finalRuns: `[{"name":"plan","status":"completed","conclusion":"action_required"}]`, wantRequeue: true},
 		{name: "completed CI arriving before push stops recovery", runs: `[]`, finalRuns: `[{"name":"build","status":"completed","conclusion":"success"}]`, wantRequeue: true},
@@ -229,7 +240,7 @@ func TestMissingChecksDoNotReadAsGreen(t *testing.T) {
 					t.Fatal(err)
 				}
 				late = true
-				err = r.checkRecoveryReady(t.Context(), pathResource("mod/go.mod"), session, gh)
+				err = r.checkRecoveryReady(t.Context(), pathResource("mod/go.mod"), session, gh, false, session.CommitCount())
 				if _, _, ok := workqueue.GetRequeueOptions(err); !ok {
 					t.Fatalf("final CI change must stop publication: %v", err)
 				}

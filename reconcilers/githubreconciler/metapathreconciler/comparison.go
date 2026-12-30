@@ -9,7 +9,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"chainguard.dev/driftlessaf/reconcilers/githubreconciler"
@@ -21,6 +20,8 @@ import (
 	"github.com/google/go-github/v88/github"
 )
 
+var errStaleComparison = errors.New("PR comparison does not contain the refresh base")
+
 func (r *PRReconciler[Req, Resp, CB]) checkRefreshedComparison(ctx context.Context, res *githubreconciler.Resource, session *changemanager.Session[PRData[Req]], gh *github.Client) error {
 	if !session.State().HasPR() || (!session.State().HasFindings() && !session.State().HitMaxCommits()) {
 		return nil
@@ -29,7 +30,15 @@ func (r *PRReconciler[Req, Resp, CB]) checkRefreshedComparison(ctx context.Conte
 	if err != nil {
 		return fmt.Errorf("read refreshed PR head: %w", err)
 	}
-	if strings.TrimSpace(commit.GetCommit().GetMessage()) != clonemanager.RefreshCommitMessage || len(commit.Parents) != 2 {
+	parents := make([]plumbing.Hash, len(commit.Parents))
+	for i, p := range commit.Parents {
+		parents[i] = plumbing.NewHash(p.GetSHA())
+	}
+	base, err := clonemanager.RefreshBase(commit.GetCommit().GetMessage(), parents)
+	if err != nil {
+		return err
+	}
+	if base.IsZero() {
 		return nil
 	}
 	pr, _, err := gh.PullRequests.Get(ctx, res.Owner, res.Repo, session.PRNumber())
@@ -44,7 +53,7 @@ func (r *PRReconciler[Req, Resp, CB]) checkRefreshedComparison(ctx context.Conte
 	if pr.Commits == nil || pr.GetCommits() != session.CommitCount() {
 		return workqueue.RequeueAfter(time.Minute)
 	}
-	return r.checkComparisonBase(ctx, res, session, gh, pr, commit.Parents[0].GetSHA())
+	return r.checkComparisonBase(ctx, res, session, gh, pr, base.String())
 }
 
 func (r *PRReconciler[Req, Resp, CB]) checkComparisonBase(ctx context.Context, res *githubreconciler.Resource, session *changemanager.Session[PRData[Req]], gh *github.Client, pr *github.PullRequest, baseSHA string) error {
@@ -67,6 +76,6 @@ func (r *PRReconciler[Req, Resp, CB]) checkComparisonBase(ctx context.Context, r
 	// Importing main while GitHub retains an older comparison snapshot can make
 	// its intervening history consume the PR's file and repair limits. Updating
 	// the PR target to refresh that snapshot cannot preserve concurrent retargets.
-	clog.WarnContext(ctx, "CI recovery held: PR comparison does not contain the refresh base", "pr", session.PRNumber(), "head_sha", session.HeadSHA(), "pr_base_sha", pr.GetBase().GetSHA(), "refresh_base_sha", baseSHA)
-	return workqueue.RequeueAfter(time.Hour)
+	clog.WarnContext(ctx, "PR comparison does not contain the refresh base", "pr", session.PRNumber(), "head_sha", session.HeadSHA(), "pr_base_sha", pr.GetBase().GetSHA(), "refresh_base_sha", baseSHA)
+	return errors.Join(errStaleComparison, workqueue.RequeueAfter(time.Hour))
 }

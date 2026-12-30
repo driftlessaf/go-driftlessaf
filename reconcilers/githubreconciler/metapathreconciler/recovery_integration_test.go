@@ -6,11 +6,13 @@ SPDX-License-Identifier: Apache-2.0
 package metapathreconciler
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
@@ -29,6 +31,7 @@ import (
 	"chainguard.dev/driftlessaf/reconcilers/githubreconciler/gitsign"
 	"chainguard.dev/driftlessaf/reconcilers/githubreconciler/gitsign/gitsigntest"
 	"chainguard.dev/driftlessaf/workqueue"
+	"github.com/chainguard-dev/clog"
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
@@ -50,10 +53,31 @@ func TestReconcileMissingCIRecovery(t *testing.T) {
 		moveOnRepair                                      bool
 		lateReview                                        bool
 		latePending                                       bool
+		legacy                                            bool
+		legacyFresh, alreadyCurrent                       bool
+		wantDelay                                         time.Duration
+		lateLimit, initialLimit, noFix                    bool
+		gaveUp                                            bool
+		wantLimitAfterPush                                bool
+		noRequired, pendingStatus                         bool
+		mixedCI, wantBudgetLog                            bool
+		budget                                            int
 		wantLeases                                        int
 		wantPush                                          bool
 	}{
 		{name: "refresh then repair against the actual base", wantLeases: 1, wantPush: true},
+		{name: "legacy inflated comparison refreshes within actual budget", legacy: true, wantLeases: 1, wantPush: true},
+		{name: "expired legacy consistent head converts once to trailer format", legacy: true, legacyFresh: true, wantLeases: 1, wantPush: true},
+		{name: "missing CI head containing main waits for a newer base", legacy: true, legacyFresh: true, alreadyCurrent: true, wantDelay: time.Hour},
+		{name: "optional protected plan holds comparison refresh", legacy: true, noRequired: true, lateCI: true},
+		{name: "pending legacy status holds comparison refresh", legacy: true, pendingStatus: true, lateCI: true},
+		{name: "two-commit refresh fits exact remaining budget", budget: 4, wantLeases: 1, wantPush: true, wantLimitAfterPush: true},
+		{name: "two-commit refresh cannot overspend one remaining commit", budget: 3, wantDelay: time.Hour, wantBudgetLog: true},
+		{name: "mixed failed and missing CI uses last commit for repair", budget: 3, mixedCI: true, wantBudgetLog: true, wantLeases: 1},
+		{name: "late turn-limit hold prevents publication", lateLimit: true, wantLeases: 1},
+		{name: "existing turn limit is preserved", initialLimit: true},
+		{name: "fix mode disabled prevents publication", noFix: true},
+		{name: "gave-up status permits missing-CI recovery", gaveUp: true, wantLeases: 1, wantPush: true},
 		{name: "compare to repair lease race", moveOnRepair: true, wantLeases: 1, wantPush: true},
 		{name: "foreign author", foreign: true},
 		{name: "cross-repository PR", crossRepo: true},
@@ -104,10 +128,35 @@ func TestReconcileMissingCIRecovery(t *testing.T) {
 			if err := wt.Checkout(&gogit.CheckoutOptions{Branch: plumbing.NewBranchReferenceName("main")}); err != nil {
 				t.Fatal(err)
 			}
-			commit("base-one.txt", "main changed\n")
+			prior := commit("base-one.txt", "main changed\n")
+			if tc.legacy {
+				for i := range 12 {
+					prior = commit("base-one.txt", fmt.Sprintf("main %d\n", i))
+				}
+			}
 			base := commit("base-two.txt", "main changed again\n")
+			if tc.legacy {
+				if tc.alreadyCurrent {
+					prior = base
+				}
+				tree, err := exec.CommandContext(t.Context(), "git", "-C", dir, "merge-tree", "--write-tree", "--merge-base="+initial.Hash().String(), prior.String(), head.String()).Output()
+				if err != nil {
+					t.Fatal(err)
+				}
+				cmd := exec.CommandContext(t.Context(), "git", "-C", dir, "-c", "user.name=fixture", "-c", "user.email=fixture@example.com", "-c", "commit.gpgsign=false", "commit-tree", strings.TrimSpace(string(tree)), "-p", prior.String(), "-p", head.String(), "-m", clonemanager.RefreshCommitMessage)
+				when := time.Now().Add(-2 * time.Hour).Format(time.RFC3339)
+				cmd.Env = append(os.Environ(), "GIT_AUTHOR_DATE="+when, "GIT_COMMITTER_DATE="+when)
+				out, err := cmd.Output()
+				if err != nil {
+					t.Fatal(err)
+				}
+				head = plumbing.NewHash(strings.TrimSpace(string(out)))
+				if err := repo.Storer.SetReference(plumbing.NewHashReference(plumbing.NewBranchReferenceName(branch), head)); err != nil {
+					t.Fatal(err)
+				}
+			}
 			apiHead := head
-			repair, comparisonRefreshed := false, false
+			repair, comparisonRefreshed := false, tc.legacyFresh
 			var movedRepair plumbing.Hash
 			commitCount := func() int {
 				t.Helper()
@@ -136,7 +185,19 @@ func TestReconcileMissingCIRecovery(t *testing.T) {
 				}
 				return clonemanager.StaticTokenSource(""), nil
 			}, "test-identity", gitsigntest.New(t, "test-identity@chainguard.dev", gitsign.GoogleIssuer), clonemanager.WithGitCLI())
+			limitWritten := false
 			mux := http.NewServeMux()
+			mux.HandleFunc("POST /repos/owner/repo/issues/60/labels", func(w http.ResponseWriter, req *http.Request) {
+				var labels []string
+				if err := json.NewDecoder(req.Body).Decode(&labels); err != nil {
+					t.Fatal(err)
+				}
+				if !tc.wantLimitAfterPush || !slices.Equal(labels, []string{"test-identity/turn-limit"}) {
+					t.Fatalf("unexpected labels: %v", labels)
+				}
+				limitWritten = true
+				io.WriteString(w, `[]`)
+			})
 			mux.HandleFunc("POST /graphql", func(w http.ResponseWriter, req *http.Request) {
 				var q struct{ Query string }
 				if err := json.NewDecoder(req.Body).Decode(&q); err != nil {
@@ -149,34 +210,58 @@ func TestReconcileMissingCIRecovery(t *testing.T) {
 				count, contexts := commitCount(), `[]`
 				sessionReads++
 				reviews := `[]`
+				labels := `[]`
+				if tc.gaveUp {
+					labels = `[{"name":"test-identity/too-hard-need-human"}]`
+				}
+				if tc.initialLimit {
+					labels = `[{"name":"test-identity/turn-limit"}]`
+				}
 				if tc.lateReview && sessionReads > 1 {
 					reviews = fmt.Sprintf(`[{"databaseId":1,"author":{"__typename":"User","login":"reviewer"},"authorAssociation":"MEMBER","state":"CHANGES_REQUESTED","body":"Add regression tests.","commit":{"oid":%q}}]`, apiHead.String())
 				}
 				if tc.latePending && sessionReads > 1 {
 					contexts = `[{"__typename":"CheckRun","databaseId":1,"name":"build","status":"IN_PROGRESS"}]`
 				}
-				if repair {
+				if repair || tc.mixedCI {
 					contexts = `[{"__typename":"CheckRun","databaseId":1,"name":"build","status":"COMPLETED","conclusion":"FAILURE"}]`
 				}
-				fmt.Fprintf(w, `{"data":{"repository":{"pullRequests":{"nodes":[{"number":60,"mergeable":"MERGEABLE","headRefOid":%q,"commits":{"totalCount":%d,"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"nodes":%s}}}}]},"reviews":{"nodes":%s}}]}}}}`, apiHead.String(), count, contexts, reviews)
+				fmt.Fprintf(w, `{"data":{"repository":{"pullRequests":{"nodes":[{"number":60,"mergeable":"MERGEABLE","headRefOid":%q,"labels":{"nodes":%s},"commits":{"totalCount":%d,"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"nodes":%s}}}}]},"reviews":{"nodes":%s}}]}}}}`, apiHead.String(), labels, count, contexts, reviews)
 			})
 			mux.HandleFunc("GET /repos/owner/repo/branches/main", func(w http.ResponseWriter, _ *http.Request) {
-				fmt.Fprintf(w, `{"commit":{"sha":%q},"protection":{"required_status_checks":{"contexts":["build"]}}}`, base.String())
+				contexts := `["build"]`
+				if tc.mixedCI {
+					contexts = `["build","missing"]`
+				}
+				if tc.noRequired {
+					contexts = `[]`
+				}
+				fmt.Fprintf(w, `{"commit":{"sha":%q},"protection":{"required_status_checks":{"contexts":%s}}}`, base.String(), contexts)
 			})
 			mux.HandleFunc("GET /repos/owner/repo/rules/branches/main", func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, `[]`) })
 			mux.HandleFunc("GET /repos/owner/repo/commits/{sha}/check-runs", func(w http.ResponseWriter, _ *http.Request) {
 				checks++
-				if repair {
+				if repair || tc.mixedCI {
 					io.WriteString(w, `{"check_runs":[{"name":"build","status":"completed","conclusion":"failure"}]}`)
 					return
 				}
-				if tc.lateCI && checks > 1 {
+				if tc.lateCI && (checks > 1 || tc.legacy) {
+					if tc.pendingStatus {
+						io.WriteString(w, `{"check_runs":[{"name":"build","status":"completed","conclusion":"success"}]}`)
+						return
+					}
 					io.WriteString(w, `{"check_runs":[{"name":"plan","status":"completed","conclusion":"action_required"}]}`)
 					return
 				}
 				io.WriteString(w, `{"check_runs":[]}`)
 			})
-			mux.HandleFunc("GET /repos/owner/repo/commits/{sha}/statuses", func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, `[]`) })
+			mux.HandleFunc("GET /repos/owner/repo/commits/{sha}/statuses", func(w http.ResponseWriter, _ *http.Request) {
+				if tc.pendingStatus {
+					io.WriteString(w, `[{"context":"external","state":"pending"}]`)
+					return
+				}
+				io.WriteString(w, `[]`)
+			})
 			mux.HandleFunc("GET /repos/owner/repo/commits/{sha}", func(w http.ResponseWriter, req *http.Request) {
 				remote, err := gogit.PlainOpen(dir)
 				if err != nil {
@@ -198,6 +283,12 @@ func TestReconcileMissingCIRecovery(t *testing.T) {
 				pr := &github.PullRequest{State: new("open"), Commits: new(count), Head: &github.PullRequestBranch{SHA: new(apiHead.String()), Ref: new(branch), Repo: &github.Repository{FullName: new("owner/repo")}}, Base: &github.PullRequestBranch{Ref: new("main"), SHA: new(initial.Hash().String())}}
 				if comparisonRefreshed {
 					pr.Base.SHA = new(base.String())
+				}
+				if tc.gaveUp {
+					pr.Labels = []*github.Label{{Name: new("test-identity/too-hard-need-human")}}
+				}
+				if tc.initialLimit || (tc.lateLimit && prReads > 1) {
+					pr.Labels = []*github.Label{{Name: new("test-identity/turn-limit")}}
 				}
 				hold := tc.hold
 				if tc.lateHold && prReads > 1 {
@@ -238,7 +329,15 @@ func TestReconcileMissingCIRecovery(t *testing.T) {
 						}
 					}
 				}
-				fmt.Fprintf(w, `{"merge_base_commit":{"sha":%q}}`, mergeBase.String())
+				countOut, err := exec.CommandContext(t.Context(), "git", "-C", dir, "rev-list", "--count", left+".."+right).Output()
+				if err != nil {
+					t.Fatal(err)
+				}
+				count, err := strconv.Atoi(strings.TrimSpace(string(countOut)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				fmt.Fprintf(w, `{"merge_base_commit":{"sha":%q},"ahead_by":%d}`, mergeBase.String(), count)
 			})
 			mux.HandleFunc("/", func(w http.ResponseWriter, req *http.Request) {
 				t.Errorf("unexpected request: %s %s", req.Method, req.URL)
@@ -249,23 +348,53 @@ func TestReconcileMissingCIRecovery(t *testing.T) {
 				t.Fatal(err)
 			}
 			tmpl := template.Must(template.New("t").Parse("t"))
-			cm, err := changemanager.New[PRData[*testRequest]]("test-identity", tmpl, tmpl, changemanager.WithFindingsIteration[PRData[*testRequest]]())
+			budget := tc.budget
+			if budget == 0 {
+				budget = 8
+			}
+			cm, err := changemanager.New[PRData[*testRequest]]("test-identity", tmpl, tmpl, changemanager.WithFindingsIteration[PRData[*testRequest]](), changemanager.WithMaxCommits[PRData[*testRequest]](budget))
 			if err != nil {
 				t.Fatal(err)
 			}
-			r, err := NewPR[*testRequest, *testResult, testCallbacks](t.Context(), "test-identity", &recordingAnalyzer{}, cm, meta, nil, nil, nil, WithMode(ModeFix), WithMissingCheckRecovery(time.Hour))
+			mode := ModeFix
+			if tc.noFix {
+				mode = ModeNone
+			}
+			r, err := NewPR[*testRequest, *testResult, testCallbacks](t.Context(), "test-identity", &recordingAnalyzer{}, cm, meta, nil, nil, nil, WithMode(mode), WithMissingCheckRecovery(time.Hour))
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = r.Reconcile(t.Context(), pathResource(path), gh)
+			var logs bytes.Buffer
+			ctx := clog.WithLogger(t.Context(), clog.New(slog.NewJSONHandler(&logs, nil)))
+			budgetRepair := errors.New("observed last-budget repair")
+			if tc.mixedCI {
+				r.buildRequest = func(context.Context, *changemanager.Session[PRData[*testRequest]], *gogit.Worktree, []callbacks.Finding) (*testRequest, error) {
+					return &testRequest{}, nil
+				}
+				r.buildCallbacks = func(context.Context, *changemanager.Session[PRData[*testRequest]], *clonemanager.Lease) (testCallbacks, error) {
+					return testCallbacks{}, budgetRepair
+				}
+			}
+			err = r.Reconcile(ctx, pathResource(path), gh)
+			if tc.wantBudgetLog && !strings.Contains(logs.String(), "CI head refresh cannot fit the remaining repair budget") {
+				t.Fatal("budget refusal did not log its cause")
+			}
+			if tc.mixedCI && !errors.Is(err, budgetRepair) {
+				t.Fatalf("last-budget repair: got %v, want %v", err, budgetRepair)
+			}
 			if tc.wantPush && err != nil {
 				t.Fatal(err)
 			}
 			if (tc.moveAtLease || tc.hold == "head") && !errors.Is(err, clonemanager.ErrBranchMoved) {
 				t.Fatalf("moved head: got %v, want ErrBranchMoved", err)
 			}
-			if !tc.moveAtLease && tc.hold != "head" && !tc.lateCI && !tc.latePending && err != nil {
+			if !tc.moveAtLease && tc.hold != "head" && !tc.lateCI && !tc.latePending && tc.wantDelay == 0 && !tc.mixedCI && err != nil {
 				t.Fatalf("held recovery should finish without retrying: %v", err)
+			}
+			if tc.wantDelay > 0 {
+				if delay, _, ok := workqueue.GetRequeueOptions(err); !ok || delay != tc.wantDelay {
+					t.Fatalf("requeue delay: got %v (%v), want %v", delay, err, tc.wantDelay)
+				}
 			}
 			if tc.lateCI || tc.latePending {
 				if _, _, ok := workqueue.GetRequeueOptions(err); !ok {
@@ -297,15 +426,30 @@ func TestReconcileMissingCIRecovery(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Equal(merged.ParentHashes, []plumbing.Hash{base, head}) || merged.PGPSignature == "" {
+			if len(merged.ParentHashes) != 2 || merged.ParentHashes[1] != base || merged.PGPSignature == "" {
 				t.Fatalf("wrong signed merge parents: %v", merged.ParentHashes)
+			}
+			anchor, err := remote.CommitObject(merged.ParentHashes[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			baseCommit, err := remote.CommitObject(base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(anchor.ParentHashes, []plumbing.Hash{baseCommit.ParentHashes[0], head}) || anchor.PGPSignature == "" {
+				t.Fatalf("wrong signed anchor parents: %v", anchor.ParentHashes)
 			}
 			// Drive the next real repair far enough to inspect its leased base.
 			apiHead = ref.Hash()
 			repair = true
-			// The real main-first refresh leaves GitHub's old comparison intact.
-			// Its imported main history must not start another repair or hit a limit.
-			if err := r.Reconcile(t.Context(), pathResource(path), gh); err == nil {
+			comparisonRefreshed = false
+			// The post-push guard still holds if the provider lags the head update.
+			session, err := cm.NewSession(t.Context(), gh, pathResource(path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := r.checkRefreshedComparison(t.Context(), pathResource(path), session, gh); err == nil {
 				t.Fatal("stale published comparison did not hold")
 			} else if delay, _, ok := workqueue.GetRequeueOptions(err); !ok || delay != time.Hour {
 				t.Fatalf("stale published comparison: %v", err)
@@ -313,9 +457,18 @@ func TestReconcileMissingCIRecovery(t *testing.T) {
 			if leases != 1 {
 				t.Fatalf("stale comparison acquired %d clones, want only the initial refresh", leases)
 			}
-			// Model a subsequent provider comparison refresh, as observed with a
-			// same-base update. No head, content, hold or budget changes here.
+			// Model the normal final merge advancing the provider's comparison.
+			// The fixture derives counts and merge bases from the real Git graph.
 			comparisonRefreshed = true
+			if tc.wantLimitAfterPush {
+				if err := r.Reconcile(t.Context(), pathResource(path), gh); err != nil {
+					t.Fatal(err)
+				}
+				if !limitWritten || leases != 1 {
+					t.Fatalf("budget not enforced after final allowed refresh: limit=%t leases=%d", limitWritten, leases)
+				}
+				return
+			}
 			observed := errors.New("observed repair lease")
 			r.buildRequest = func(context.Context, *changemanager.Session[PRData[*testRequest]], *gogit.Worktree, []callbacks.Finding) (*testRequest, error) {
 				return &testRequest{}, nil
@@ -327,7 +480,7 @@ func TestReconcileMissingCIRecovery(t *testing.T) {
 				history := clonemanager.HistoryCallbacks(lease.Repo(), lease.BaseCommit())
 				commits, err := history.ListCommits(ctx, 0, 10)
 				if err != nil || len(commits.Commits) != 1 {
-					t.Errorf("first-parent refresh history: %+v, %v", commits, err)
+					t.Errorf("anchored refresh history: %+v, %v", commits, err)
 				}
 				return testCallbacks{}, observed
 			}

@@ -47,6 +47,9 @@ func (r *PRReconciler[Req, Resp, CB]) reconcilePath(ctx context.Context, res *gi
 	}
 	if r.missingCheckRecoveryAfter > 0 {
 		if err := r.checkRefreshedComparison(ctx, res, session, gh); err != nil {
+			if errors.Is(err, errStaleComparison) && !session.IsDraft() && (r.mode.ShouldFix() || r.mode.IsConfig()) {
+				return r.recoverComparison(ctx, res, session, gh)
+			}
 			if errors.Is(err, errRecoveryHeld) {
 				return nil
 			}

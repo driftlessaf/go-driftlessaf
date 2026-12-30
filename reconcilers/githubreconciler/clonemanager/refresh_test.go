@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -35,9 +36,15 @@ func TestRefreshBranch(t *testing.T) {
 	for _, tc := range []struct {
 		name                             string
 		conflict, noSigner, denied, race bool
+		revert, anchorConflict           bool
+		two                              bool
 		replace, attributes              bool
 	}{
-		{name: "retains review repairs and first-parent base"},
+		{name: "retains review repairs and ordinary final parent ordering"},
+		{name: "two commits preserve a recent mirror anchor", two: true},
+		{name: "main revert cannot erase the original PR change", two: true, revert: true},
+		{name: "anchor conflict leaves remote intact", two: true, anchorConflict: true},
+		{name: "two-commit refresh preserves remote takeover", two: true, race: true},
 		{name: "conflict leaves remote intact", conflict: true},
 		{name: "unsigned refresh refused", noSigner: true},
 		{name: "takeover before push", denied: true},
@@ -77,10 +84,33 @@ func TestRefreshBranch(t *testing.T) {
 				t.Fatal(err)
 			}
 			path := "new-main-file.txt"
-			if tc.conflict {
+			if tc.conflict || tc.revert || tc.anchorConflict {
 				path = "packages/foo.yaml"
 			}
-			base := commit(path, "new main contents\n")
+			anchor := plumbing.NewHash(originalBase)
+			if tc.two {
+				contents := "intermediate main contents\n"
+				if tc.revert {
+					contents = "name: updated\n"
+				}
+				anchor = commit(path, contents)
+			}
+			baseContents := "new main contents\n"
+			if tc.revert || tc.anchorConflict {
+				originalCommit, err := repo.CommitObject(plumbing.NewHash(originalBase))
+				if err != nil {
+					t.Fatal(err)
+				}
+				f, err := originalCommit.File("packages/foo.yaml")
+				if err != nil {
+					t.Fatal(err)
+				}
+				baseContents, err = f.Contents()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			base := commit(path, baseContents)
 			// A path-only clone ignores --depth; file:// exercises shallow fetches.
 			t.Cleanup(SetRepoURLForTesting(func(*githubreconciler.Resource) string { return "file://" + dir }))
 			var signer git.Signer = refreshSigner{}
@@ -110,6 +140,11 @@ func TestRefreshBranch(t *testing.T) {
 			if _, err := lease.Repo().CommitObject(base); !errors.Is(err, plumbing.ErrObjectNotFound) {
 				t.Fatalf("fixture already has the refresh base: %v", err)
 			}
+			if tc.anchorConflict {
+				if _, err := exec.CommandContext(t.Context(), "git", "-C", dir, "merge-tree", "--write-tree", "--merge-base="+originalBase, head.String(), base.String()).Output(); err != nil {
+					t.Fatalf("direct merge must succeed before testing anchor conflict: %v", err)
+				}
+			}
 			wantRemote := head
 			err = lease.RefreshBranch(t.Context(), branch, base, plumbing.NewHash(originalBase), func(context.Context) error {
 				if tc.denied {
@@ -121,7 +156,7 @@ func TestRefreshBranch(t *testing.T) {
 				}
 				return nil
 			})
-			if tc.conflict || tc.noSigner || tc.denied || tc.race {
+			if tc.conflict || tc.anchorConflict || tc.noSigner || tc.denied || tc.race {
 				if err == nil {
 					t.Fatal("refresh: got nil, want refusal")
 				}
@@ -133,7 +168,11 @@ func TestRefreshBranch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got, want := lease.clone.fetches, fetchesBefore+1; got != want {
+			wantFetches := fetchesBefore + 1
+			if tc.two {
+				wantFetches++
+			}
+			if got, want := lease.clone.fetches, wantFetches; got != want {
 				t.Errorf("fetch count after refresh: got %d, want %d", got, want)
 			}
 			remote, err := git.PlainOpen(dir)
@@ -144,8 +183,25 @@ func TestRefreshBranch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Equal(merged.ParentHashes, []plumbing.Hash{base, head}) || strings.TrimSpace(merged.PGPSignature) != "fixture-signature" || merged.Author.Email != "factory@chainguard.dev" {
+			expectedTree, err := exec.CommandContext(t.Context(), "git", "-C", dir, "--no-replace-objects", "merge-tree", "--write-tree", "--merge-base="+originalBase, head.String(), base.String()).Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := merged.TreeHash.String(), strings.TrimSpace(string(expectedTree)); got != want {
+				t.Fatalf("final tree: got %s, want direct merge %s", got, want)
+			}
+			a, err := remote.CommitObject(merged.ParentHashes[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(a.ParentHashes, []plumbing.Hash{anchor, head}) || a.PGPSignature == "" {
+				t.Fatalf("anchor lost mirror point or original head: %v", a.ParentHashes)
+			}
+			if !slices.Equal(merged.ParentHashes, []plumbing.Hash{a.Hash, base}) || strings.TrimSpace(merged.PGPSignature) != "fixture-signature" || merged.Author.Email != "factory@chainguard.dev" {
 				t.Fatalf("merge parents %v, signature %q, author %q", merged.ParentHashes, merged.PGPSignature, merged.Author.Email)
+			}
+			if got, err := RefreshBase(merged.Message, merged.ParentHashes); err != nil || got != base {
+				t.Fatalf("refresh metadata: got %s,%v; want %s", got, err, base)
 			}
 			for _, sha := range []plumbing.Hash{original, head} {
 				c, err := remote.CommitObject(sha)
@@ -157,7 +213,11 @@ func TestRefreshBranch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for path, want := range map[string]string{"packages/foo.yaml": "name: updated\n", "review-fix.txt": "keep this fix\n", "new-main-file.txt": "new main contents\n"} {
+			wantFiles := map[string]string{"packages/foo.yaml": "name: updated\n", "review-fix.txt": "keep this fix\n"}
+			if !tc.revert {
+				wantFiles["new-main-file.txt"] = "new main contents\n"
+			}
+			for path, want := range wantFiles {
 				file, err := tree.File(path)
 				if err != nil {
 					t.Fatal(err)

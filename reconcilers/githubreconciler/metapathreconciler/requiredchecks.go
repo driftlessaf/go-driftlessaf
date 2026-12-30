@@ -16,7 +16,7 @@ import (
 // missingRequiredChecks observes registration, not success. Failed checks stay
 // repair findings, while action-required checks remain human holds. Read errors
 // abort recovery rather than treating an incomplete view as missing CI.
-func missingRequiredChecks(ctx context.Context, gh *github.Client, owner, repo, base, sha string) ([]string, bool, error) {
+func missingRequiredChecks(ctx context.Context, gh *github.Client, owner, repo, base, sha string, observeAllHolds bool) ([]string, bool, error) {
 	branch, _, err := gh.Repositories.GetBranch(ctx, owner, repo, base, 0)
 	if err != nil {
 		return nil, false, fmt.Errorf("read branch metadata: %w", err)
@@ -43,7 +43,7 @@ func missingRequiredChecks(ctx context.Context, gh *github.Client, owner, repo, 
 		}
 		page = resp.NextPage
 	}
-	if len(required) == 0 {
+	if len(required) == 0 && !observeAllHolds {
 		return nil, false, nil
 	}
 	var runs []*github.CheckRun
@@ -62,13 +62,13 @@ func missingRequiredChecks(ctx context.Context, gh *github.Client, owner, repo, 
 	for _, run := range runs {
 		held = held || run.GetConclusion() == "action_required" || run.GetStatus() != "completed"
 	}
-	// Avoid reading status history when check runs already cover every context.
+	// Comparison recovery also observes holds on optional checks and legacy statuses.
 	required = slices.DeleteFunc(required, func(check *github.RequiredStatusCheck) bool {
 		return slices.ContainsFunc(runs, func(run *github.CheckRun) bool {
 			return run.GetName() == check.Context && (check.GetAppID() <= 0 || run.GetApp().GetID() == check.GetAppID())
 		})
 	})
-	if len(required) == 0 {
+	if len(required) == 0 && !observeAllHolds {
 		return nil, held, nil
 	}
 	seenStatuses := map[string]struct{}{}

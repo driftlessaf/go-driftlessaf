@@ -51,21 +51,23 @@ type prOptions struct {
 }
 
 // WithMissingCheckRecovery refreshes an old managed head whose required CI has
-// never registered. The merge retains existing commits and uses the current base
-// as its first parent, restoring normal push-triggered CI and mirror ancestry.
-// A grace period avoids racing initial CI; a refresh head is never refreshed
-// again without an intervening repair. Human takeovers and approval holds remain
-// untouched. Off by default. Requires the git CLI (>= 2.40) and a commit signer.
-// Each refresh consumes one commit from the existing repair budget. First-parent
-// history tools show the refresh's net diff; original commits remain ancestors
-// through its second parent. Cannot be combined with WithBaseRevalidation.
+// never registered. Each publication uses two signed maintenance commits: an
+// anchor for first-parent source mirrors and an ordinary final merge that lets
+// GitHub advance its comparison. The final tree is merged from the original
+// heads; existing commits and signatures remain ancestors.
 //
-// Before repair or turn-limit decisions, a published refresh is held until its
-// PR comparison includes the imported base. The guard rechecks hourly; it does
-// not refresh the comparison itself.
-// Recovery requires an external comparison update, such as a same-base edit or
-// a push that updates GitHub's stored base. Unknown or inconsistent commit
-// counts are rechecked after a minute.
+// A grace period avoids racing initial CI. A legacy bare-message refresh head
+// can convert once to this format when required CI is still missing, even if
+// its comparison is consistent. Trailer-format heads wait for CI or repair.
+// Missing-CI and stale-comparison recovery both wait for the default branch to
+// advance when the head already contains its tip. A stale comparison can then
+// recover within the existing commit budget, fix mode, ownership, takeover
+// and CI holds. Counts come from the explicit current-base/head comparison.
+// Budgets and existing turn-limit labels stay intact. Blocked comparisons
+// recheck hourly; unknown or inconsistent counts recheck after a minute.
+//
+// Off by default. Requires the git CLI (>= 2.40) and a commit signer.
+// Cannot be combined with WithBaseRevalidation.
 func WithMissingCheckRecovery(after time.Duration) PROption {
 	return prOption(func(o *prOptions) { o.missingCheckRecoveryAfter = after })
 }

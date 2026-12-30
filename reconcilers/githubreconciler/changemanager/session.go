@@ -246,6 +246,31 @@ func (s *Session[T]) CommitCount() int {
 	return s.commitCount
 }
 
+// CanAddCommits checks a maintenance publication against the existing budget.
+// count must be the authoritative number of commits ahead of the current base.
+// A stale comparison may overstate that number; correcting it never resets the
+// dynamic baseline or removes a hold. Merge-excluding budgets require the
+// session's original comparison because its separate non-merge count is bound to it.
+func (s *Session[T]) CanAddCommits(count, additional int) bool {
+	if count < 0 || additional <= 0 || s.HasTurnLimitLabel() {
+		return false
+	}
+	used := count
+	switch {
+	case s.manager.dynamicCommitBudget:
+		if s.meta.CommitBudgetBaseline < 0 || s.meta.CommitBudgetBaseline > count {
+			return false
+		}
+		used -= s.meta.CommitBudgetBaseline
+	case s.manager.excludeMergeCommitsFromBudget:
+		if count != s.commitCount {
+			return false
+		}
+		used = s.budgetCommits
+	}
+	return s.manager.maxCommits <= 0 || (used <= s.manager.maxCommits && additional <= s.manager.maxCommits-used)
+}
+
 func (s *Session[T]) budgetCommitCount() int {
 	if s.manager.excludeMergeCommitsFromBudget {
 		return s.budgetCommits
