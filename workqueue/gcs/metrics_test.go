@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -127,4 +128,75 @@ func TestEnumerateQueuedKeysByPriorityClass(t *testing.T) {
 	if got := queueSeries(t, mQueuedKeysByPriorityClass, queueName); got != 2 {
 		t.Errorf("series after drain: got = %d, want = 2", got)
 	}
+}
+
+// Alerts and SLOs select on these bucket edges, so an edge that disappears
+// breaks them without an error.
+func TestLatencyHistogramsKeepBucketEdges(t *testing.T) {
+	labels := prometheus.Labels{
+		"service_name":   baseServiceName,
+		"revision_name":  baseRevisionName,
+		"queue_name":     "bucket-edges-test",
+		"priority_class": "0xx",
+	}
+	completionLabels := maps.Clone(labels)
+	completionLabels["status"] = "success"
+
+	for _, tt := range []struct {
+		name     string
+		observer prometheus.Observer
+		want     []float64
+	}{{
+		name:     "workqueue_process_latency_seconds",
+		observer: mWorkLatency.With(labels),
+		want:     []float64{.25, .5, 1, 2.5, 5, 10, 20, 30, 45, 60, 120, 240, 300, 480, 600, 960, 1200, 1800, 2700, 3600, 7200, 14400, 28800, 43200, 86400},
+	}, {
+		name:     "workqueue_wait_latency_seconds",
+		observer: mWaitLatency.With(labels),
+		want:     []float64{.25, .5, 1, 2.5, 5, 10, 20, 30, 45, 60, 120, 240, 300, 480, 600, 960, 1200, 1800, 2700, 3600, 7200, 14400, 28800, 43200, 86400},
+	}, {
+		name:     "workqueue_wait_latency_from_scheduled_seconds",
+		observer: mWaitLatencyFromScheduled.With(labels),
+		want:     []float64{.25, .5, 1, 2.5, 5, 10, 20, 30, 45, 60, 120, 240, 300, 480, 600, 960, 1200, 1800, 2700, 3600, 7200, 10800, 14400, 18000, 21600, 25200, 28800, 32400, 36000, 39600, 43200, 86400},
+	}, {
+		name:     "workqueue_time_to_completion_seconds",
+		observer: mTimeToCompletion.With(completionLabels),
+		want:     []float64{5, 10, 20, 30, 45, 60, 120, 240, 300, 480, 600, 960, 1200, 1800, 2700, 3600, 7200, 14400, 28800, 43200, 86400, 172800, 259200},
+	}} {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.observer.Observe(1)
+			got := gatheredBucketEdges(t, tt.name)
+			for _, edge := range tt.want {
+				if !slices.Contains(got, edge) {
+					t.Errorf("edge %v is missing, got = %v", edge, got)
+				}
+			}
+			for i := 1; i < len(got); i++ {
+				if got[i] <= got[i-1] {
+					t.Errorf("edges are not strictly increasing: got = %v", got)
+				}
+			}
+		})
+	}
+}
+
+func gatheredBucketEdges(t *testing.T, name string) []float64 {
+	t.Helper()
+	families, err := prometheus.DefaultGatherer.Gather()
+	if err != nil {
+		t.Fatalf("Gather() = %v", err)
+	}
+	for _, family := range families {
+		if family.GetName() != name {
+			continue
+		}
+		buckets := family.GetMetric()[0].GetHistogram().GetBucket()
+		edges := make([]float64, 0, len(buckets))
+		for _, b := range buckets {
+			edges = append(edges, b.GetUpperBound())
+		}
+		return edges
+	}
+	t.Fatalf("histogram %q was not gathered", name)
+	return nil
 }

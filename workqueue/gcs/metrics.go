@@ -95,7 +95,7 @@ var (
 		prometheus.HistogramOpts{
 			Name:    "workqueue_process_latency_seconds",
 			Help:    "The duration taken to process a key.",
-			Buckets: []float64{.25, .5, 1, 2.5, 5, 10, 20, 30, 45, 60, 120, 240, 480, 960, 3600 /* 1h */, 7200 /* 2h */, 14400 /* 4h */, 28800 /* 8h */, 43200 /* 12h */, 86400 /* 24h */},
+			Buckets: []float64{.25, .5, 1, 2.5, 5, 10, 20, 30, 45, 60, 120, 240, 300 /* 5min */, 480, 600 /* 10min */, 960, 1200 /* 20min */, 1800 /* 30min */, 2700 /* 45min */, 3600 /* 1h */, 7200 /* 2h */, 14400 /* 4h */, 28800 /* 8h */, 43200 /* 12h */, 86400 /* 24h */},
 		},
 		[]string{"service_name", "revision_name", "queue_name", "priority_class"},
 	)
@@ -103,7 +103,7 @@ var (
 		prometheus.HistogramOpts{
 			Name:    "workqueue_wait_latency_seconds",
 			Help:    "The duration the key waited to start.",
-			Buckets: []float64{.25, .5, 1, 2.5, 5, 10, 20, 30, 45, 60, 120, 240, 480, 960, 3600 /* 1h */, 7200 /* 2h */, 14400 /* 4h */, 28800 /* 8h */, 43200 /* 12h */, 86400 /* 24h */},
+			Buckets: []float64{.25, .5, 1, 2.5, 5, 10, 20, 30, 45, 60, 120, 240, 300 /* 5min */, 480, 600 /* 10min */, 960, 1200 /* 20min */, 1800 /* 30min */, 2700 /* 45min */, 3600 /* 1h */, 7200 /* 2h */, 14400 /* 4h */, 28800 /* 8h */, 43200 /* 12h */, 86400 /* 24h */},
 		},
 		[]string{"service_name", "revision_name", "queue_name", "priority_class"},
 	)
@@ -113,7 +113,7 @@ var (
 			Help: "The duration the key waited to start from its scheduled time.",
 			Buckets: append(
 				append(
-					[]float64{.25, .5, 1, 2.5, 5, 10, 20, 30, 45, 60, 120, 240, 480, 960},
+					[]float64{.25, .5, 1, 2.5, 5, 10, 20, 30, 45, 60, 120, 240, 300 /* 5min */, 480, 600 /* 10min */, 960, 1200 /* 20min */, 1800 /* 30min */, 2700 /* 45min */},
 					prometheus.LinearBuckets(3600, 3600, 12 /* 1h through 12h */)...,
 				),
 				86400, // 24h
@@ -161,7 +161,7 @@ var (
 		prometheus.HistogramOpts{
 			Name:    "workqueue_time_to_completion_seconds",
 			Help:    "The time from first queue to final outcome (success or dead-letter). The metric captures the full lifecycle duration including all retry attempts and backoff delays.",
-			Buckets: []float64{5, 10, 20, 30, 45, 60, 120, 240, 480, 960, 3600 /* 1h */, 7200 /* 2h */, 14400 /* 4h */, 28800 /* 8h */, 43200 /* 12h */, 86400 /* 1d */, 172800 /* 2d */, 259200 /* 3d */},
+			Buckets: []float64{5, 10, 20, 30, 45, 60, 120, 240, 300 /* 5min */, 480, 600 /* 10min */, 960, 1200 /* 20min */, 1800 /* 30min */, 2700 /* 45min */, 3600 /* 1h */, 7200 /* 2h */, 14400 /* 4h */, 28800 /* 8h */, 43200 /* 12h */, 86400 /* 1d */, 172800 /* 2d */, 259200 /* 3d */},
 		},
 		[]string{"service_name", "revision_name", "queue_name", "priority_class", "status"},
 	)
