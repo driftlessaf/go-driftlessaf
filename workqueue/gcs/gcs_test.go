@@ -8,12 +8,14 @@ package gcs
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,6 +23,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	dto "github.com/prometheus/client_model/go"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -854,6 +857,179 @@ func TestGetReturnsReadErrors(t *testing.T) {
 			}
 			if got := state.GetStatus(); got != tc.wantStatus {
 				t.Errorf("Get() status: got = %v, want = %v", got, tc.wantStatus)
+			}
+		})
+	}
+}
+
+// TestEnumerateKeysOffersOnlyTheNamedDueKeys asks for a queued key, one not
+// due yet, one that is gone and one already in progress. Only the first may be
+// offered, every in-progress key must be returned, and queued/ and
+// dead-letter/ must not be listed.
+func TestEnumerateKeysOffersOnlyTheNamedDueKeys(t *testing.T) {
+	object := func(name, metadata string) string {
+		return fmt.Sprintf(`{"name":%q,"generation":"1","metageneration":"1","timeCreated":"2026-01-01T00:00:00Z","metadata":{%s}}`, name, metadata)
+	}
+	notBefore := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+	f := &fakeGCS{handler: func(call gcsCall) (int, string) {
+		if call.query.Has("prefix") {
+			if got := call.query.Get("prefix"); got != inProgressPrefix {
+				t.Errorf("listed prefix: got = %q, want only %q", got, inProgressPrefix)
+			}
+			return http.StatusOK, listPageJSON("", "in-progress/running", "in-progress/other")
+		}
+		switch {
+		case strings.HasSuffix(call.path, "/queued/org/due"):
+			return http.StatusOK, object("queued/org/due", `"priority":"00000001"`)
+		case strings.HasSuffix(call.path, "/queued/later"):
+			return http.StatusOK, object("queued/later", fmt.Sprintf(`"priority":"00000001","not-before":%q`, notBefore))
+		default:
+			return http.StatusNotFound, errorJSON(http.StatusNotFound)
+		}
+	}}
+	q := NewWorkQueue(newTestClient(t, f), 5).(*wq)
+	timed := func() uint64 {
+		var m dto.Metric
+		if err := mEnumerateLatency.With(q.baseLabels()).(prometheus.Metric).Write(&m); err != nil {
+			t.Fatal(err)
+		}
+		return m.GetHistogram().GetSampleCount()
+	}
+	before := timed()
+	wip, next, err := q.EnumerateKeys(t.Context(), []string{"org/due", "later", "gone", "running"})
+	if err != nil {
+		t.Fatalf("EnumerateKeys() = %v", err)
+	}
+	if got := timed() - before; got != 1 {
+		t.Errorf("latency samples: got = %d, want = 1", got)
+	}
+	names := make([]string, 0, len(next))
+	for _, k := range next {
+		names = append(names, k.Name())
+	}
+	if diff := cmp.Diff([]string{"org/due"}, names); diff != "" {
+		t.Errorf("queued keys (-want, +got):\n%s", diff)
+	}
+	names = names[:0]
+	for _, k := range wip {
+		names = append(names, k.Name())
+	}
+	slices.Sort(names)
+	if diff := cmp.Diff([]string{"other", "running"}, names); diff != "" {
+		t.Errorf("in-progress keys (-want, +got):\n%s", diff)
+	}
+}
+
+// TestEnumerateKeysReturnsAtMostTheLimit names more due keys than the queue's
+// limit. The first by the queue's order must be returned, in that order, and no
+// more than the limit read at once.
+func TestEnumerateKeysReturnsAtMostTheLimit(t *testing.T) {
+	const limit = 2
+	priorities := map[string]string{"low": "00000001", "high": "00000003", "middle": "00000002", "lowest": "00000000"}
+	var reading, most atomic.Int64
+	f := &fakeGCS{handler: func(call gcsCall) (int, string) {
+		if call.query.Has("prefix") {
+			return http.StatusOK, listPageJSON("")
+		}
+		n := reading.Add(1)
+		defer reading.Add(-1)
+		for old := most.Load(); n > old && !most.CompareAndSwap(old, n); old = most.Load() {
+		}
+		// Time for a read beyond the limit to arrive.
+		time.Sleep(20 * time.Millisecond)
+		_, key, _ := strings.Cut(call.path, "/queued/")
+		return http.StatusOK, fmt.Sprintf(`{"name":"queued/%s","generation":"1","metageneration":"1","timeCreated":"2026-01-01T00:00:00Z","metadata":{"priority":%q}}`, key, priorities[key])
+	}}
+	_, next, err := NewWorkQueue(newTestClient(t, f), limit).(workqueue.KeyEnumerator).
+		EnumerateKeys(t.Context(), slices.Collect(maps.Keys(priorities)))
+	if err != nil {
+		t.Fatalf("EnumerateKeys() = %v", err)
+	}
+	names := make([]string, 0, len(next))
+	for _, k := range next {
+		names = append(names, k.Name())
+	}
+	if diff := cmp.Diff([]string{"high", "middle"}, names); diff != "" {
+		t.Errorf("queued keys (-want, +got):\n%s", diff)
+	}
+	if got := most.Load(); got > limit {
+		t.Errorf("reads at once: got = %d, want at most %d", got, limit)
+	}
+}
+
+// TestEnumerateKeysReadsItsKeysAtOnce holds every key's answer until each
+// key's read has arrived, so it finishes only if they overlap.
+func TestEnumerateKeysReadsItsKeysAtOnce(t *testing.T) {
+	const calls = 2
+	var arrived atomic.Int64
+	all := make(chan struct{})
+	f := &fakeGCS{handler: func(call gcsCall) (int, string) {
+		if call.query.Has("prefix") {
+			return http.StatusOK, listPageJSON("")
+		}
+		if arrived.Add(1) == calls {
+			close(all)
+		}
+		select {
+		case <-all:
+		case <-t.Context().Done():
+		case <-time.After(10 * time.Second):
+			t.Error("a read waited for another to finish")
+		}
+		return http.StatusNotFound, errorJSON(http.StatusNotFound)
+	}}
+	if _, _, err := NewWorkQueue(newTestClient(t, f), 5).(workqueue.KeyEnumerator).EnumerateKeys(t.Context(), []string{"a", "b"}); err != nil {
+		t.Fatalf("EnumerateKeys() = %v", err)
+	}
+}
+
+// TestEnumerateKeysSeesTheDelayOfARequeue has a running attempt requeue its key
+// with a delay while the key's lease is listed. The queued object from before
+// the requeue is due, so the key would be offered at once if it had been read
+// before the listing was answered.
+func TestEnumerateKeysSeesTheDelayOfARequeue(t *testing.T) {
+	delayed := time.Now().UTC().Add(20 * time.Minute).Format(time.RFC3339)
+	var requeued atomic.Bool
+	f := &fakeGCS{handler: func(call gcsCall) (int, string) {
+		if call.query.Has("prefix") {
+			// Time for a read of the key that does not wait for this answer.
+			time.Sleep(50 * time.Millisecond)
+			requeued.Store(true)
+			return http.StatusOK, listPageJSON("")
+		}
+		metadata := `"priority":"00000001"`
+		if requeued.Load() {
+			metadata += fmt.Sprintf(`,"not-before":%q`, delayed)
+		}
+		return http.StatusOK, fmt.Sprintf(`{"name":"queued/a","generation":"1","metageneration":"1","timeCreated":"2026-01-01T00:00:00Z","metadata":{%s}}`, metadata)
+	}}
+	_, next, err := NewWorkQueue(newTestClient(t, f), 5).(workqueue.KeyEnumerator).EnumerateKeys(t.Context(), []string{"a"})
+	if err != nil {
+		t.Fatalf("EnumerateKeys() = %v", err)
+	}
+	if len(next) != 0 {
+		t.Errorf("queued keys: got = %d, want none before the requeue's delay ends", len(next))
+	}
+}
+
+// TestEnumerateKeysReturnsAReadError: a key whose read failed is not known to
+// be gone, and a claim needs the full in-progress count, so either failure
+// fails the call.
+func TestEnumerateKeysReturnsAReadError(t *testing.T) {
+	for _, failing := range []string{"listing", "key"} {
+		t.Run(failing, func(t *testing.T) {
+			f := &fakeGCS{handler: func(call gcsCall) (int, string) {
+				if call.query.Has("prefix") == (failing == "listing") {
+					return http.StatusForbidden, errorJSON(http.StatusForbidden)
+				}
+				if call.query.Has("prefix") {
+					return http.StatusOK, listPageJSON("")
+				}
+				return http.StatusNotFound, errorJSON(http.StatusNotFound)
+			}}
+			wip, next, err := NewWorkQueue(newTestClient(t, f), 5).(workqueue.KeyEnumerator).EnumerateKeys(t.Context(), []string{"a"})
+			if err == nil {
+				t.Fatalf("EnumerateKeys() = %v, %v, nil, want an error", wip, next)
 			}
 		})
 	}

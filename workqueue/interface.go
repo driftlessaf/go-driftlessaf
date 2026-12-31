@@ -80,6 +80,16 @@ type OwnerCapacityAware interface {
 	EnumerateWithOwnerCapacity(ctx context.Context, totalCapacity, ownerCapacity int) ([]ObservedInProgressKey, []QueuedKey, []DeadLetteredKey, error)
 }
 
+// KeyEnumerator is an optional optimization for dispatchers that know which
+// keys were just queued, so they can claim them without listing the queue.
+type KeyEnumerator interface {
+	// EnumerateKeys returns every in-progress key, as Enumerate does, and
+	// those of keys that are queued and due, at most the "N" that Enumerate
+	// would return and in its order. It leaves out the rest of keys without an
+	// error.
+	EnumerateKeys(ctx context.Context, keys []string) ([]ObservedInProgressKey, []QueuedKey, error)
+}
+
 // Options is a set of options that can be passed when queuing a key.
 type Options struct {
 	// Priority is the priority of the key.

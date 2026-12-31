@@ -21,6 +21,7 @@ import (
 	"cloud.google.com/go/storage"
 	"github.com/chainguard-dev/clog"
 	"github.com/prometheus/client_golang/prometheus"
+	"golang.org/x/sync/errgroup"
 	"google.golang.org/api/googleapi"
 	"google.golang.org/api/iterator"
 	"google.golang.org/grpc/codes"
@@ -130,7 +131,10 @@ func (w *wq) baseLabels() prometheus.Labels {
 	}
 }
 
-var _ workqueue.Interface = (*wq)(nil)
+var (
+	_ workqueue.Interface     = (*wq)(nil)
+	_ workqueue.KeyEnumerator = (*wq)(nil)
+)
 
 // Identity implements workqueue.Interface.
 func (w *wq) Identity() string {
@@ -465,14 +469,7 @@ func (w *wq) enumerate(ctx context.Context, capacity *int, ownerCapacity int) ([
 		mEnumerateLatency.With(labels).Observe(time.Since(start).Seconds())
 	}()
 
-	state := &enumerationState{
-		w:           w,
-		labels:      labels,
-		wip:         make([]workqueue.ObservedInProgressKey, 0, w.limit),
-		qd:          workqueue.NewTenantSelector[*queuedKey](w.limit),
-		ownerCounts: map[string]int{},
-		queuedClass: map[string]int{},
-	}
+	state := newEnumerationState(w, labels)
 	readQueued := capacity == nil
 	readDead := capacity == nil
 
@@ -530,27 +527,13 @@ func (w *wq) enumerate(ctx context.Context, capacity *int, ownerCapacity int) ([
 		}
 	}
 
-	selected := state.qd.Select()
-	qk := make([]workqueue.QueuedKey, 0, len(selected))
-	for _, qi := range selected {
-		if w.tenant != nil {
-			qk = append(qk, tenantQueuedKey{qi})
-		} else {
-			qk = append(qk, qi)
-		}
-	}
+	qk := state.selectQueued()
 
 	// In-progress metrics are always current because that prefix is always read.
 	// When the dispatcher is full, the exact queued/not-before/max-attempts
 	// gauges intentionally retain their last complete values because queued
 	// metadata was not read; the lower-bound gauge is the fresh depth signal.
-	mInProgressKeys.With(labels).Set(float64(len(state.wip)))
-	mInProgressKeysByOwner.DeletePartialMatch(labels)
-	for owner, count := range state.ownerCounts {
-		l := w.baseLabels()
-		l["owner"] = owner
-		mInProgressKeysByOwner.With(l).Set(float64(count))
-	}
+	state.recordInProgress()
 	if readQueued {
 		mQueuedKeys.With(labels).Set(float64(state.queued))
 		w.setQueuedKeysByPriorityClass(labels, state.queuedClass)
@@ -565,6 +548,90 @@ func (w *wq) enumerate(ctx context.Context, capacity *int, ownerCapacity int) ([
 		mDeadLetteredKeys.With(labels).Set(float64(state.deadlettered))
 	}
 	return state.wip, qk, state.dl, nil
+}
+
+// EnumerateKeys implements workqueue.KeyEnumerator.
+//
+// It lists in-progress/ and then reads the queued/ objects of keys, and lists
+// nothing else. The order is Enumerate's: a requeue updates a key's queued
+// object before it releases the lease, so a key whose lease is gone from the
+// listing is read with the delay that requeue gave it.
+func (w *wq) EnumerateKeys(ctx context.Context, keys []string) ([]workqueue.ObservedInProgressKey, []workqueue.QueuedKey, error) {
+	labels := w.baseLabels()
+	start := time.Now()
+	defer func() {
+		mEnumerateLatency.With(labels).Observe(time.Since(start).Seconds())
+	}()
+
+	state := newEnumerationState(w, labels)
+	if err := w.enumeratePrefix(ctx, state, inProgressPrefix); err != nil {
+		return nil, nil, err
+	}
+	queued := make([]*keyAttrs, len(keys))
+	g, gctx := errgroup.WithContext(ctx)
+	// A caller has no use for more keys than the limit, so that many reads at
+	// once never slow one down that asks for what it can claim.
+	g.SetLimit(max(w.limit, 1))
+	for i, key := range keys {
+		g.Go(func() error {
+			attrs, err := w.client.Object(queuedPrefix + key).Attrs(gctx)
+			if errors.Is(err, storage.ErrObjectNotExist) {
+				return nil
+			}
+			if err != nil {
+				return fmt.Errorf("getting queued key %q: %w", key, err)
+			}
+			queued[i] = newKeyAttrs(attrs)
+			return nil
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return nil, nil, err
+	}
+	for _, attrs := range queued {
+		if attrs != nil {
+			state.add(ctx, attrs)
+		}
+	}
+	state.recordInProgress()
+	return state.wip, state.selectQueued(), nil
+}
+
+func newEnumerationState(w *wq, labels prometheus.Labels) *enumerationState {
+	return &enumerationState{
+		w:           w,
+		labels:      labels,
+		wip:         make([]workqueue.ObservedInProgressKey, 0, w.limit),
+		qd:          workqueue.NewTenantSelector[*queuedKey](w.limit),
+		ownerCounts: map[string]int{},
+		queuedClass: map[string]int{},
+	}
+}
+
+// recordInProgress sets the in-progress gauges from a complete in-progress
+// listing.
+func (s *enumerationState) recordInProgress() {
+	mInProgressKeys.With(s.labels).Set(float64(len(s.wip)))
+	mInProgressKeysByOwner.DeletePartialMatch(s.labels)
+	for owner, count := range s.ownerCounts {
+		l := s.w.baseLabels()
+		l["owner"] = owner
+		mInProgressKeysByOwner.With(l).Set(float64(count))
+	}
+}
+
+// selectQueued returns the queued keys to offer, in the order to claim them.
+func (s *enumerationState) selectQueued() []workqueue.QueuedKey {
+	selected := s.qd.Select()
+	keys := make([]workqueue.QueuedKey, 0, len(selected))
+	for _, k := range selected {
+		if s.w.tenant != nil {
+			keys = append(keys, tenantQueuedKey{k})
+		} else {
+			keys = append(keys, k)
+		}
+	}
+	return keys
 }
 
 func (w *wq) enumeratePrefix(ctx context.Context, state *enumerationState, prefix string) error {
