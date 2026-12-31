@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"cloud.google.com/go/storage"
@@ -162,15 +163,18 @@ func errorJSON(code int) string {
 }
 
 // newTestClient points a storage client at the fake and disables the client's
-// internal retries so scripted response sequences are deterministic.
+// internal retries so scripted response sequences are deterministic. The
+// network is in memory, so that it also works in a synctest bubble. Tests of
+// lease timing run in one: on a real clock, a machine that stalls for longer
+// than the lease's margins fails them.
 func newTestClient(t *testing.T, f *fakeGCS) ClientInterface {
 	t.Helper()
-	srv := httptest.NewServer(f)
-	t.Cleanup(srv.Close)
+	srv := httptest.NewTestServer(t, f)
+	hc := srv.Client() // Sets srv.URL.
 
 	client, err := storage.NewClient(t.Context(),
 		option.WithEndpoint(srv.URL+"/storage/v1/"),
-		option.WithoutAuthentication())
+		option.WithHTTPClient(hc))
 	if err != nil {
 		t.Fatalf("NewClient() = %v", err)
 	}
@@ -326,44 +330,46 @@ func TestIsNotFoundAndLostOwnership(t *testing.T) {
 }
 
 func TestHeartbeatExtendsLeaseWithGenerationPins(t *testing.T) {
-	setLeaseIntervals(t, 30*time.Millisecond)
+	synctest.Test(t, func(t *testing.T) {
+		setLeaseIntervals(t, 30*time.Millisecond)
 
-	key := fmt.Sprintf("test-%d", rand.Int64())
-	gen, metagen := rand.Int64N(1<<40)+1, rand.Int64N(100)+1
+		key := fmt.Sprintf("test-%d", rand.Int64())
+		gen, metagen := rand.Int64N(1<<40)+1, rand.Int64N(100)+1
 
-	var mu sync.Mutex
-	serverMetagen := metagen
-	f := &fakeGCS{}
-	f.handler = func(call gcsCall) (int, string) {
-		// Bump the metageneration server-side, as a real metadata update would.
-		mu.Lock()
-		serverMetagen++
-		mg := serverMetagen
-		mu.Unlock()
-		return http.StatusOK, objectJSON(inProgressPrefix+key, gen, mg)
-	}
-	oip := newTestKey(t, newTestClient(t, f), key, gen, metagen)
-
-	startHeartbeatForTest(t, oip)
-
-	waitFor(t, func() bool {
-		return len(f.recorded()) >= 2
-	}, "two heartbeat updates")
-
-	if err := oip.Context().Err(); err != nil {
-		t.Errorf("owner context: got = %v, want = nil", err)
-	}
-	for i, call := range f.recorded()[:2] {
-		if got := call.query.Get("ifGenerationMatch"); got != strconv.FormatInt(gen, 10) {
-			t.Errorf("call %d ifGenerationMatch: got = %q, want = %q", i, got, strconv.FormatInt(gen, 10))
+		var mu sync.Mutex
+		serverMetagen := metagen
+		f := &fakeGCS{}
+		f.handler = func(call gcsCall) (int, string) {
+			// Bump the metageneration server-side, as a real metadata update would.
+			mu.Lock()
+			serverMetagen++
+			mg := serverMetagen
+			mu.Unlock()
+			return http.StatusOK, objectJSON(inProgressPrefix+key, gen, mg)
 		}
-		// The metageneration is deliberately unpinned: our own refresh can
-		// land server-side while failing client-side, so pinning it would
-		// 412 against our own write.
-		if got := call.query.Get("ifMetagenerationMatch"); got != "" {
-			t.Errorf("call %d ifMetagenerationMatch: got = %q, want = unset", i, got)
+		oip := newTestKey(t, newTestClient(t, f), key, gen, metagen)
+
+		startHeartbeatForTest(t, oip)
+
+		waitFor(t, func() bool {
+			return len(f.recorded()) >= 2
+		}, "two heartbeat updates")
+
+		if err := oip.Context().Err(); err != nil {
+			t.Errorf("owner context: got = %v, want = nil", err)
 		}
-	}
+		for i, call := range f.recorded()[:2] {
+			if got := call.query.Get("ifGenerationMatch"); got != strconv.FormatInt(gen, 10) {
+				t.Errorf("call %d ifGenerationMatch: got = %q, want = %q", i, got, strconv.FormatInt(gen, 10))
+			}
+			// The metageneration is deliberately unpinned: our own refresh can
+			// land server-side while failing client-side, so pinning it would
+			// 412 against our own write.
+			if got := call.query.Get("ifMetagenerationMatch"); got != "" {
+				t.Errorf("call %d ifMetagenerationMatch: got = %q, want = unset", i, got)
+			}
+		}
+	})
 }
 
 func TestHeartbeatCancelsOnLostOwnership(t *testing.T) {
@@ -379,80 +385,86 @@ func TestHeartbeatCancelsOnLostOwnership(t *testing.T) {
 	}}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			setLeaseIntervals(t, 30*time.Millisecond)
+			synctest.Test(t, func(t *testing.T) {
+				setLeaseIntervals(t, 30*time.Millisecond)
 
-			key := fmt.Sprintf("test-%d", rand.Int64())
-			f := &fakeGCS{}
-			f.handler = func(gcsCall) (int, string) {
-				return test.status, errorJSON(test.status)
-			}
-			oip := newTestKey(t, newTestClient(t, f), key, rand.Int64N(1<<40)+1, 1)
+				key := fmt.Sprintf("test-%d", rand.Int64())
+				f := &fakeGCS{}
+				f.handler = func(gcsCall) (int, string) {
+					return test.status, errorJSON(test.status)
+				}
+				oip := newTestKey(t, newTestClient(t, f), key, rand.Int64N(1<<40)+1, 1)
 
-			startHeartbeatForTest(t, oip)
+				startHeartbeatForTest(t, oip)
 
-			waitFor(t, func() bool {
-				return oip.Context().Err() != nil
-			}, "owner context cancellation")
+				waitFor(t, func() bool {
+					return oip.Context().Err() != nil
+				}, "owner context cancellation")
 
-			if got := len(f.recorded()); got != 1 {
-				t.Errorf("update attempts: got = %d, want = 1 (no retry on definitive loss)", got)
-			}
+				if got := len(f.recorded()); got != 1 {
+					t.Errorf("update attempts: got = %d, want = 1 (no retry on definitive loss)", got)
+				}
+			})
 		})
 	}
 }
 
 func TestHeartbeatRetriesTransientErrors(t *testing.T) {
-	setLeaseIntervals(t, 100*time.Millisecond)
+	synctest.Test(t, func(t *testing.T) {
+		setLeaseIntervals(t, 100*time.Millisecond)
 
-	key := fmt.Sprintf("test-%d", rand.Int64())
-	gen := rand.Int64N(1<<40) + 1
+		key := fmt.Sprintf("test-%d", rand.Int64())
+		gen := rand.Int64N(1<<40) + 1
 
-	var mu sync.Mutex
-	failures := 2
-	f := &fakeGCS{}
-	f.handler = func(call gcsCall) (int, string) {
-		mu.Lock()
-		defer mu.Unlock()
-		if failures > 0 {
-			failures--
-			return http.StatusServiceUnavailable, errorJSON(http.StatusServiceUnavailable)
+		var mu sync.Mutex
+		failures := 2
+		f := &fakeGCS{}
+		f.handler = func(call gcsCall) (int, string) {
+			mu.Lock()
+			defer mu.Unlock()
+			if failures > 0 {
+				failures--
+				return http.StatusServiceUnavailable, errorJSON(http.StatusServiceUnavailable)
+			}
+			mg, _ := strconv.ParseInt(call.query.Get("ifMetagenerationMatch"), 10, 64)
+			return http.StatusOK, objectJSON(inProgressPrefix+key, gen, mg+1)
 		}
-		mg, _ := strconv.ParseInt(call.query.Get("ifMetagenerationMatch"), 10, 64)
-		return http.StatusOK, objectJSON(inProgressPrefix+key, gen, mg+1)
-	}
-	oip := newTestKey(t, newTestClient(t, f), key, gen, 1)
+		oip := newTestKey(t, newTestClient(t, f), key, gen, 1)
 
-	startHeartbeatForTest(t, oip)
+		startHeartbeatForTest(t, oip)
 
-	// Two transient failures then a success: the lease survives.
-	waitFor(t, func() bool {
-		return len(f.recorded()) >= 3
-	}, "retried heartbeat updates")
+		// Two transient failures then a success: the lease survives.
+		waitFor(t, func() bool {
+			return len(f.recorded()) >= 3
+		}, "retried heartbeat updates")
 
-	if err := oip.Context().Err(); err != nil {
-		t.Errorf("owner context: got = %v, want = nil (transient errors must not cancel)", err)
-	}
+		if err := oip.Context().Err(); err != nil {
+			t.Errorf("owner context: got = %v, want = nil (transient errors must not cancel)", err)
+		}
+	})
 }
 
 func TestHeartbeatGivesUpAtLeaseExpiry(t *testing.T) {
-	setLeaseIntervals(t, 50*time.Millisecond)
+	synctest.Test(t, func(t *testing.T) {
+		setLeaseIntervals(t, 50*time.Millisecond)
 
-	key := fmt.Sprintf("test-%d", rand.Int64())
-	f := &fakeGCS{}
-	f.handler = func(gcsCall) (int, string) {
-		return http.StatusServiceUnavailable, errorJSON(http.StatusServiceUnavailable)
-	}
-	oip := newTestKey(t, newTestClient(t, f), key, rand.Int64N(1<<40)+1, 1)
+		key := fmt.Sprintf("test-%d", rand.Int64())
+		f := &fakeGCS{}
+		f.handler = func(gcsCall) (int, string) {
+			return http.StatusServiceUnavailable, errorJSON(http.StatusServiceUnavailable)
+		}
+		oip := newTestKey(t, newTestClient(t, f), key, rand.Int64N(1<<40)+1, 1)
 
-	startHeartbeatForTest(t, oip)
+		startHeartbeatForTest(t, oip)
 
-	waitFor(t, func() bool {
-		return oip.Context().Err() != nil
-	}, "owner context cancellation at lease expiry")
+		waitFor(t, func() bool {
+			return oip.Context().Err() != nil
+		}, "owner context cancellation at lease expiry")
 
-	if got := len(f.recorded()); got < 2 {
-		t.Errorf("update attempts: got = %d, want >= 2 (transient errors retry before giving up)", got)
-	}
+		if got := len(f.recorded()); got < 2 {
+			t.Errorf("update attempts: got = %d, want >= 2 (transient errors retry before giving up)", got)
+		}
+	})
 }
 
 // TestHeartbeatPacesRetriesToTheRefreshInterval keeps heartbeatRetryInterval
@@ -461,28 +473,30 @@ func TestHeartbeatGivesUpAtLeaseExpiry(t *testing.T) {
 // tries several times before it gives up. Paced at the whole interval, it
 // would try twice.
 func TestHeartbeatPacesRetriesToTheRefreshInterval(t *testing.T) {
-	origRefresh, origRetry := RefreshInterval, heartbeatRetryInterval
-	RefreshInterval, heartbeatRetryInterval = 300*time.Millisecond, 30*time.Second
-	t.Cleanup(func() {
-		RefreshInterval, heartbeatRetryInterval = origRefresh, origRetry
+	synctest.Test(t, func(t *testing.T) {
+		origRefresh, origRetry := RefreshInterval, heartbeatRetryInterval
+		RefreshInterval, heartbeatRetryInterval = 300*time.Millisecond, 30*time.Second
+		t.Cleanup(func() {
+			RefreshInterval, heartbeatRetryInterval = origRefresh, origRetry
+		})
+
+		key := fmt.Sprintf("test-%d", rand.Int64())
+		f := &fakeGCS{}
+		f.handler = func(gcsCall) (int, string) {
+			return http.StatusServiceUnavailable, errorJSON(http.StatusServiceUnavailable)
+		}
+		oip := newTestKey(t, newTestClient(t, f), key, rand.Int64N(1<<40)+1, 1)
+
+		startHeartbeatForTest(t, oip)
+
+		waitFor(t, func() bool {
+			return oip.Context().Err() != nil
+		}, "owner context cancellation")
+
+		if got := len(f.recorded()); got < 3 {
+			t.Errorf("renewal attempts before giving up: got = %d, want >= 3", got)
+		}
 	})
-
-	key := fmt.Sprintf("test-%d", rand.Int64())
-	f := &fakeGCS{}
-	f.handler = func(gcsCall) (int, string) {
-		return http.StatusServiceUnavailable, errorJSON(http.StatusServiceUnavailable)
-	}
-	oip := newTestKey(t, newTestClient(t, f), key, rand.Int64N(1<<40)+1, 1)
-
-	startHeartbeatForTest(t, oip)
-
-	waitFor(t, func() bool {
-		return oip.Context().Err() != nil
-	}, "owner context cancellation")
-
-	if got := len(f.recorded()); got < 3 {
-		t.Errorf("renewal attempts before giving up: got = %d, want >= 3", got)
-	}
 }
 
 // TestHeartbeatClampsAnAttemptAtTheStopPoint hangs every renewal. With a 2s
@@ -491,26 +505,28 @@ func TestHeartbeatPacesRetriesToTheRefreshInterval(t *testing.T) {
 // at 6.0s. Clamped at the stop point, the work stops about 5.0s in, a second
 // before the lapse. Unclamped, the second attempt would run to 6.7s, past it.
 func TestHeartbeatClampsAnAttemptAtTheStopPoint(t *testing.T) {
-	origRefresh, origRetry := RefreshInterval, heartbeatRetryInterval
-	RefreshInterval, heartbeatRetryInterval = 2*time.Second, 30*time.Second
-	t.Cleanup(func() {
-		RefreshInterval, heartbeatRetryInterval = origRefresh, origRetry
+	synctest.Test(t, func(t *testing.T) {
+		origRefresh, origRetry := RefreshInterval, heartbeatRetryInterval
+		RefreshInterval, heartbeatRetryInterval = 2*time.Second, 30*time.Second
+		t.Cleanup(func() {
+			RefreshInterval, heartbeatRetryInterval = origRefresh, origRetry
+		})
+
+		f := &fakeGCS{}
+		f.handler = func(gcsCall) (int, string) {
+			time.Sleep(3 * time.Second)
+			return http.StatusServiceUnavailable, errorJSON(http.StatusServiceUnavailable)
+		}
+		oip := newTestKey(t, newTestClient(t, f), fmt.Sprintf("test-%d", rand.Int64()), rand.Int64N(1<<40)+1, 1)
+
+		// Without a stamped expiration the lease runs 3 refreshes from the start.
+		lapses := time.Now().Add(3 * RefreshInterval)
+		startHeartbeatForTest(t, oip)
+
+		if at := cancelledAt(t, oip); !at.Before(lapses) {
+			t.Errorf("work cancelled %v after the lease lapsed, want before it", at.Sub(lapses))
+		}
 	})
-
-	f := &fakeGCS{}
-	f.handler = func(gcsCall) (int, string) {
-		time.Sleep(3 * time.Second)
-		return http.StatusServiceUnavailable, errorJSON(http.StatusServiceUnavailable)
-	}
-	oip := newTestKey(t, newTestClient(t, f), fmt.Sprintf("test-%d", rand.Int64()), rand.Int64N(1<<40)+1, 1)
-
-	// Without a stamped expiration the lease runs 3 refreshes from the start.
-	lapses := time.Now().Add(3 * RefreshInterval)
-	startHeartbeatForTest(t, oip)
-
-	if at := cancelledAt(t, oip); !at.Before(lapses) {
-		t.Errorf("work cancelled %v after the lease lapsed, want before it", at.Sub(lapses))
-	}
 }
 
 // TestHeartbeatGivesUpByTheStopPoint fails every renewal fast and checks the
@@ -519,25 +535,27 @@ func TestHeartbeatClampsAnAttemptAtTheStopPoint(t *testing.T) {
 // land at about 2.4, 3.2, 4.0, 4.8 and 5.6s. The stop point is 6.0s and the
 // lapse 7.2s, so giving up at the lapse instead cancels at about 6.4s.
 func TestHeartbeatGivesUpByTheStopPoint(t *testing.T) {
-	origRefresh, origRetry := RefreshInterval, heartbeatRetryInterval
-	RefreshInterval, heartbeatRetryInterval = 2400*time.Millisecond, 800*time.Millisecond
-	t.Cleanup(func() {
-		RefreshInterval, heartbeatRetryInterval = origRefresh, origRetry
+	synctest.Test(t, func(t *testing.T) {
+		origRefresh, origRetry := RefreshInterval, heartbeatRetryInterval
+		RefreshInterval, heartbeatRetryInterval = 2400*time.Millisecond, 800*time.Millisecond
+		t.Cleanup(func() {
+			RefreshInterval, heartbeatRetryInterval = origRefresh, origRetry
+		})
+
+		f := &fakeGCS{}
+		f.handler = func(gcsCall) (int, string) {
+			return http.StatusServiceUnavailable, errorJSON(http.StatusServiceUnavailable)
+		}
+		oip := newTestKey(t, newTestClient(t, f), fmt.Sprintf("test-%d", rand.Int64()), rand.Int64N(1<<40)+1, 1)
+
+		// Without a stamped expiration the lease runs 3 refreshes from the start.
+		stopBy := time.Now().Add(3*RefreshInterval - RefreshInterval/2)
+		startHeartbeatForTest(t, oip)
+
+		if at := cancelledAt(t, oip); !at.Before(stopBy) {
+			t.Errorf("work cancelled %v after the stop point, want before it", at.Sub(stopBy))
+		}
 	})
-
-	f := &fakeGCS{}
-	f.handler = func(gcsCall) (int, string) {
-		return http.StatusServiceUnavailable, errorJSON(http.StatusServiceUnavailable)
-	}
-	oip := newTestKey(t, newTestClient(t, f), fmt.Sprintf("test-%d", rand.Int64()), rand.Int64N(1<<40)+1, 1)
-
-	// Without a stamped expiration the lease runs 3 refreshes from the start.
-	stopBy := time.Now().Add(3*RefreshInterval - RefreshInterval/2)
-	startHeartbeatForTest(t, oip)
-
-	if at := cancelledAt(t, oip); !at.Before(stopBy) {
-		t.Errorf("work cancelled %v after the stop point, want before it", at.Sub(stopBy))
-	}
 }
 
 // slowCopyGCS answers a claim's copy after copyDelay, echoing the metadata
@@ -572,12 +590,10 @@ func slowCopyGCS(copyDelay time.Duration) *fakeGCS {
 	return f
 }
 
-// claimAtASecond waits for the start of a wall-clock second, so a claim's
-// stamped lease rounds up to a known second.
-func claimAtASecond() {
-	for time.Now().Nanosecond() >= int(50*time.Millisecond) {
-		time.Sleep(5 * time.Millisecond)
-	}
+// claimAfterASecond moves a bubble's clock, which starts on a whole second, just
+// past it, so a claim's stamped lease rounds up to a known second.
+func claimAfterASecond() {
+	time.Sleep(time.Millisecond)
 }
 
 // TestHeartbeatStopsWorkAfterASlowClaim claims a key whose copy takes 2.5
@@ -587,43 +603,43 @@ func claimAtASecond() {
 // The work must stop by the stop point. Renewing only a full interval after
 // Start returned, it would run until S+7, the lapse.
 func TestHeartbeatStopsWorkAfterASlowClaim(t *testing.T) {
-	origRefresh, origRetry := RefreshInterval, heartbeatRetryInterval
-	RefreshInterval, heartbeatRetryInterval = 2*time.Second, 30*time.Second
-	t.Cleanup(func() {
-		RefreshInterval, heartbeatRetryInterval = origRefresh, origRetry
+	synctest.Test(t, func(t *testing.T) {
+		origRefresh, origRetry := RefreshInterval, heartbeatRetryInterval
+		RefreshInterval, heartbeatRetryInterval = 2*time.Second, 30*time.Second
+		t.Cleanup(func() {
+			RefreshInterval, heartbeatRetryInterval = origRefresh, origRetry
+		})
+
+		f := slowCopyGCS(5 * RefreshInterval / 2)
+		qk := &queuedKey{
+			client: newTestClient(t, f),
+			attrs:  &keyAttrs{Name: queuedPrefix + "test-key"},
+		}
+		claimAfterASecond()
+		owned, err := qk.Start(t.Context())
+		if err != nil {
+			t.Fatalf("Start() = %v", err)
+		}
+		oip := owned.(*inProgressKey)
+		t.Cleanup(func() {
+			oip.ownerCancel()
+			<-oip.heartbeatStopped
+		})
+
+		rewrite, ok := findCall(f.recorded(), http.MethodPost, "rewriteTo")
+		if !ok {
+			t.Fatal("no copy recorded")
+		}
+		lapses, err := time.Parse(time.RFC3339, rewriteMetadata(t, rewrite)[expirationMetadataKey])
+		if err != nil {
+			t.Fatalf("stamped expiry: %v", err)
+		}
+		stopBy := lapses.Add(-RefreshInterval / 2)
+
+		if at := cancelledAt(t, oip); at.After(stopBy) {
+			t.Errorf("work cancelled %v after the stop point (%v relative to the lapse), want by it", at.Sub(stopBy).Round(time.Millisecond), at.Sub(lapses).Round(time.Millisecond))
+		}
 	})
-
-	f := slowCopyGCS(5 * RefreshInterval / 2)
-	qk := &queuedKey{
-		client: newTestClient(t, f),
-		attrs:  &keyAttrs{Name: queuedPrefix + "test-key"},
-	}
-	claimAtASecond()
-	owned, err := qk.Start(t.Context())
-	if err != nil {
-		t.Fatalf("Start() = %v", err)
-	}
-	oip := owned.(*inProgressKey)
-	t.Cleanup(func() {
-		oip.ownerCancel()
-		<-oip.heartbeatStopped
-	})
-
-	rewrite, ok := findCall(f.recorded(), http.MethodPost, "rewriteTo")
-	if !ok {
-		t.Fatal("no copy recorded")
-	}
-	lapses, err := time.Parse(time.RFC3339, rewriteMetadata(t, rewrite)[expirationMetadataKey])
-	if err != nil {
-		t.Fatalf("stamped expiry: %v", err)
-	}
-	stopBy := lapses.Add(-RefreshInterval / 2)
-
-	// Allow for scheduling, well short of the second a renewal an interval
-	// after Start returned adds.
-	if at := cancelledAt(t, oip); at.Sub(stopBy) > 600*time.Millisecond {
-		t.Errorf("work cancelled %v after the stop point (%v relative to the lapse), want by it", at.Sub(stopBy).Round(time.Millisecond), at.Sub(lapses).Round(time.Millisecond))
-	}
 }
 
 // TestStartRefusesAClaimPastItsStopPoint claims a key whose copy lands after
@@ -634,69 +650,71 @@ func TestHeartbeatStopsWorkAfterASlowClaim(t *testing.T) {
 // hand the key back to the queue with the attempt it counted refunded, so the
 // refusal never spends the key's last attempt.
 func TestStartRefusesAClaimPastItsStopPoint(t *testing.T) {
-	origRefresh := RefreshInterval
-	RefreshInterval = time.Second
-	t.Cleanup(func() { RefreshInterval = origRefresh })
+	synctest.Test(t, func(t *testing.T) {
+		origRefresh := RefreshInterval
+		RefreshInterval = time.Second
+		t.Cleanup(func() { RefreshInterval = origRefresh })
 
-	const claimed = inProgressPrefix + "test-key"
-	f := &fakeGCS{}
-	f.handler = func(call gcsCall) (int, string) {
-		switch {
-		case call.method == http.MethodPost && strings.HasSuffix(call.path, "/o/"+claimed):
-			// The claim's copy lands late, echoing the metadata it stamped.
-			time.Sleep(3800 * time.Millisecond)
-			var req struct {
-				Metadata map[string]string `json:"metadata"`
+		const claimed = inProgressPrefix + "test-key"
+		f := &fakeGCS{}
+		f.handler = func(call gcsCall) (int, string) {
+			switch {
+			case call.method == http.MethodPost && strings.HasSuffix(call.path, "/o/"+claimed):
+				// The claim's copy lands late, echoing the metadata it stamped.
+				time.Sleep(3800 * time.Millisecond)
+				var req struct {
+					Metadata map[string]string `json:"metadata"`
+				}
+				_ = json.Unmarshal([]byte(call.body), &req)
+				obj, _ := json.Marshal(map[string]any{
+					"kind":           "storage#object",
+					"bucket":         "test-bucket",
+					"name":           claimed,
+					"generation":     "2",
+					"metageneration": "1",
+					"metadata":       req.Metadata,
+				})
+				return http.StatusOK, `{"kind":"storage#rewriteResponse","done":true,"resource":` + string(obj) + `}`
+			case call.method == http.MethodPost:
+				// The requeue's copy back to queued/.
+				return http.StatusOK, rewriteJSON(queuedPrefix+"test-key", 3)
+			case call.method == http.MethodGet:
+				return http.StatusOK, objectJSON(claimed, 2, 1)
+			case call.method == http.MethodDelete:
+				return http.StatusNoContent, ""
+			default:
+				return http.StatusInternalServerError, errorJSON(http.StatusInternalServerError)
 			}
-			_ = json.Unmarshal([]byte(call.body), &req)
-			obj, _ := json.Marshal(map[string]any{
-				"kind":           "storage#object",
-				"bucket":         "test-bucket",
-				"name":           claimed,
-				"generation":     "2",
-				"metageneration": "1",
-				"metadata":       req.Metadata,
-			})
-			return http.StatusOK, `{"kind":"storage#rewriteResponse","done":true,"resource":` + string(obj) + `}`
-		case call.method == http.MethodPost:
-			// The requeue's copy back to queued/.
-			return http.StatusOK, rewriteJSON(queuedPrefix+"test-key", 3)
-		case call.method == http.MethodGet:
-			return http.StatusOK, objectJSON(claimed, 2, 1)
-		case call.method == http.MethodDelete:
-			return http.StatusNoContent, ""
-		default:
-			return http.StatusInternalServerError, errorJSON(http.StatusInternalServerError)
 		}
-	}
-	qk := &queuedKey{
-		client: newTestClient(t, f),
-		attrs:  &keyAttrs{Name: queuedPrefix + "test-key"},
-	}
-	claimAtASecond()
-	owned, err := qk.Start(t.Context())
-	if err == nil {
-		oip := owned.(*inProgressKey)
-		oip.ownerCancel()
-		<-oip.heartbeatStopped
-		t.Fatal("Start() = a claimed key, want an error for a claim past its stop point")
-	}
-	if errors.Is(err, workqueue.ErrClaimLost) {
-		t.Errorf("Start() = %v, want an error other than a lost claim: no other dispatcher holds the key", err)
-	}
+		qk := &queuedKey{
+			client: newTestClient(t, f),
+			attrs:  &keyAttrs{Name: queuedPrefix + "test-key"},
+		}
+		claimAfterASecond()
+		owned, err := qk.Start(t.Context())
+		if err == nil {
+			oip := owned.(*inProgressKey)
+			oip.ownerCancel()
+			<-oip.heartbeatStopped
+			t.Fatal("Start() = a claimed key, want an error for a claim past its stop point")
+		}
+		if errors.Is(err, workqueue.ErrClaimLost) {
+			t.Errorf("Start() = %v, want an error other than a lost claim: no other dispatcher holds the key", err)
+		}
 
-	var requeue gcsCall
-	for _, c := range f.recorded() {
-		if c.method == http.MethodPost && strings.HasSuffix(c.path, "/o/"+queuedPrefix+"test-key") {
-			requeue = c
+		var requeue gcsCall
+		for _, c := range f.recorded() {
+			if c.method == http.MethodPost && strings.HasSuffix(c.path, "/o/"+queuedPrefix+"test-key") {
+				requeue = c
+			}
 		}
-	}
-	if requeue.method == "" {
-		t.Fatal("the refused key was not copied back to queued/")
-	}
-	if got := rewriteMetadata(t, requeue)[attemptsMetadataKey]; got != "0" {
-		t.Errorf("requeued attempts: got = %q, want = \"0\" (the refused claim's attempt refunded)", got)
-	}
+		if requeue.method == "" {
+			t.Fatal("the refused key was not copied back to queued/")
+		}
+		if got := rewriteMetadata(t, requeue)[attemptsMetadataKey]; got != "0" {
+			t.Errorf("requeued attempts: got = %q, want = \"0\" (the refused claim's attempt refunded)", got)
+		}
+	})
 }
 
 // TestHeartbeatLandsASlowRenewal answers every renewal after 500ms, slower
@@ -704,29 +722,31 @@ func TestStartRefusesAClaimPastItsStopPoint(t *testing.T) {
 // but each attempt keeps a full interval, so the renewals land and the work
 // keeps running.
 func TestHeartbeatLandsASlowRenewal(t *testing.T) {
-	origRefresh, origRetry := RefreshInterval, heartbeatRetryInterval
-	RefreshInterval, heartbeatRetryInterval = 1200*time.Millisecond, 30*time.Second
-	t.Cleanup(func() {
-		RefreshInterval, heartbeatRetryInterval = origRefresh, origRetry
+	synctest.Test(t, func(t *testing.T) {
+		origRefresh, origRetry := RefreshInterval, heartbeatRetryInterval
+		RefreshInterval, heartbeatRetryInterval = 1200*time.Millisecond, 30*time.Second
+		t.Cleanup(func() {
+			RefreshInterval, heartbeatRetryInterval = origRefresh, origRetry
+		})
+
+		key := fmt.Sprintf("test-%d", rand.Int64())
+		gen := rand.Int64N(1<<40) + 1
+		f := &fakeGCS{}
+		f.handler = func(call gcsCall) (int, string) {
+			time.Sleep(500 * time.Millisecond)
+			mg, _ := strconv.ParseInt(call.query.Get("ifMetagenerationMatch"), 10, 64)
+			return http.StatusOK, objectJSON(inProgressPrefix+key, gen, mg+1)
+		}
+		oip := newTestKey(t, newTestClient(t, f), key, gen, 1)
+
+		startHeartbeatForTest(t, oip)
+
+		// Past the stop point of the first lease (3.0s).
+		time.Sleep(4 * time.Second)
+		if err := oip.Context().Err(); err != nil {
+			t.Errorf("owner context: got = %v, want = nil (slow renewals that land must not cancel)", err)
+		}
 	})
-
-	key := fmt.Sprintf("test-%d", rand.Int64())
-	gen := rand.Int64N(1<<40) + 1
-	f := &fakeGCS{}
-	f.handler = func(call gcsCall) (int, string) {
-		time.Sleep(500 * time.Millisecond)
-		mg, _ := strconv.ParseInt(call.query.Get("ifMetagenerationMatch"), 10, 64)
-		return http.StatusOK, objectJSON(inProgressPrefix+key, gen, mg+1)
-	}
-	oip := newTestKey(t, newTestClient(t, f), key, gen, 1)
-
-	startHeartbeatForTest(t, oip)
-
-	// Past the stop point of the first lease (3.0s).
-	time.Sleep(4 * time.Second)
-	if err := oip.Context().Err(); err != nil {
-		t.Errorf("owner context: got = %v, want = nil (slow renewals that land must not cancel)", err)
-	}
 }
 
 // TestHeartbeatKeepsTheIntervalOfItsClaim changes RefreshInterval under a
@@ -735,43 +755,45 @@ func TestHeartbeatLandsASlowRenewal(t *testing.T) {
 // heartbeat must renew on the interval its claim was made with, and under
 // -race must not read the variable at all.
 func TestHeartbeatKeepsTheIntervalOfItsClaim(t *testing.T) {
-	orig := RefreshInterval
-	t.Cleanup(func() { RefreshInterval = orig })
-	RefreshInterval = time.Second
+	synctest.Test(t, func(t *testing.T) {
+		orig := RefreshInterval
+		t.Cleanup(func() { RefreshInterval = orig })
+		RefreshInterval = time.Second
 
-	key := fmt.Sprintf("test-%d", rand.Int64())
-	gen := rand.Int64N(1<<40) + 1
-	renewed := make(chan struct{}, 1)
-	f := &fakeGCS{}
-	f.handler = func(gcsCall) (int, string) {
-		select {
-		case renewed <- struct{}{}:
-		default:
+		key := fmt.Sprintf("test-%d", rand.Int64())
+		gen := rand.Int64N(1<<40) + 1
+		renewed := make(chan struct{}, 1)
+		f := &fakeGCS{}
+		f.handler = func(gcsCall) (int, string) {
+			select {
+			case renewed <- struct{}{}:
+			default:
+			}
+			return http.StatusOK, objectJSON(inProgressPrefix+key, gen, 2)
 		}
-		return http.StatusOK, objectJSON(inProgressPrefix+key, gen, 2)
-	}
-	oip := newTestKey(t, newTestClient(t, f), key, gen, 1)
-	oip.attrs.Metadata[expirationMetadataKey] = leaseExpiry(time.Now().UTC().Add(3 * RefreshInterval)).Format(time.RFC3339)
-	startHeartbeatForTest(t, oip)
-	RefreshInterval = time.Hour
+		oip := newTestKey(t, newTestClient(t, f), key, gen, 1)
+		oip.attrs.Metadata[expirationMetadataKey] = leaseExpiry(time.Now().UTC().Add(3 * RefreshInterval)).Format(time.RFC3339)
+		startHeartbeatForTest(t, oip)
+		RefreshInterval = time.Hour
 
-	select {
-	case <-renewed:
-	case <-oip.Context().Done():
-		t.Fatal("the heartbeat gave up its lease before renewing it")
-	}
-	patch, ok := findCall(f.recorded(), http.MethodPatch, "/o/"+inProgressPrefix+key)
-	if !ok {
-		t.Fatal("no renewal recorded")
-	}
-	stored, err := time.Parse(time.RFC3339, rewriteMetadata(t, patch)[expirationMetadataKey])
-	if err != nil {
-		t.Fatalf("stored expiry: %v", err)
-	}
-	// Three of the changed interval is three hours away.
-	if limit := time.Now().Add(time.Hour); stored.After(limit) {
-		t.Errorf("renewed expiry: got = %s, want one three seconds from the renewal", stored.Format(time.RFC3339))
-	}
+		select {
+		case <-renewed:
+		case <-oip.Context().Done():
+			t.Fatal("the heartbeat gave up its lease before renewing it")
+		}
+		patch, ok := findCall(f.recorded(), http.MethodPatch, "/o/"+inProgressPrefix+key)
+		if !ok {
+			t.Fatal("no renewal recorded")
+		}
+		stored, err := time.Parse(time.RFC3339, rewriteMetadata(t, patch)[expirationMetadataKey])
+		if err != nil {
+			t.Fatalf("stored expiry: %v", err)
+		}
+		// Three of the changed interval is three hours away.
+		if limit := time.Now().Add(time.Hour); stored.After(limit) {
+			t.Errorf("renewed expiry: got = %s, want one three seconds from the renewal", stored.Format(time.RFC3339))
+		}
+	})
 }
 
 // TestRefreshLeaseReturnsTheStoredExpiry checks that a renewal returns the
@@ -813,37 +835,39 @@ func TestRefreshLeaseReturnsTheStoredExpiry(t *testing.T) {
 // that started before then must not carry it past. With a 2s refresh interval
 // the work stops by the stop point at 5.0s, a second before the lapse at 6.0s.
 func TestHeartbeatStopsWorkBeforeLeaseLapses(t *testing.T) {
-	origRefresh, origRetry := RefreshInterval, heartbeatRetryInterval
-	RefreshInterval, heartbeatRetryInterval = 2*time.Second, 200*time.Millisecond
-	t.Cleanup(func() {
-		RefreshInterval, heartbeatRetryInterval = origRefresh, origRetry
-	})
+	synctest.Test(t, func(t *testing.T) {
+		origRefresh, origRetry := RefreshInterval, heartbeatRetryInterval
+		RefreshInterval, heartbeatRetryInterval = 2*time.Second, 200*time.Millisecond
+		t.Cleanup(func() {
+			RefreshInterval, heartbeatRetryInterval = origRefresh, origRetry
+		})
 
-	key := fmt.Sprintf("test-%d", rand.Int64())
-	var mu sync.Mutex
-	calls := 0
-	f := &fakeGCS{}
-	f.handler = func(gcsCall) (int, string) {
-		mu.Lock()
-		calls++
-		n := calls
-		mu.Unlock()
-		if n == 1 {
-			time.Sleep(80 * time.Millisecond)
-		} else {
-			time.Sleep(time.Second)
+		key := fmt.Sprintf("test-%d", rand.Int64())
+		var mu sync.Mutex
+		calls := 0
+		f := &fakeGCS{}
+		f.handler = func(gcsCall) (int, string) {
+			mu.Lock()
+			calls++
+			n := calls
+			mu.Unlock()
+			if n == 1 {
+				time.Sleep(80 * time.Millisecond)
+			} else {
+				time.Sleep(time.Second)
+			}
+			return http.StatusServiceUnavailable, errorJSON(http.StatusServiceUnavailable)
 		}
-		return http.StatusServiceUnavailable, errorJSON(http.StatusServiceUnavailable)
-	}
-	oip := newTestKey(t, newTestClient(t, f), key, rand.Int64N(1<<40)+1, 1)
+		oip := newTestKey(t, newTestClient(t, f), key, rand.Int64N(1<<40)+1, 1)
 
-	// Without a stamped expiration the lease runs 3 refreshes from the start.
-	lapses := time.Now().Add(3 * RefreshInterval)
-	startHeartbeatForTest(t, oip)
+		// Without a stamped expiration the lease runs 3 refreshes from the start.
+		lapses := time.Now().Add(3 * RefreshInterval)
+		startHeartbeatForTest(t, oip)
 
-	if at := cancelledAt(t, oip); !at.Before(lapses) {
-		t.Errorf("work cancelled %v after the lease lapsed, want before it", at.Sub(lapses))
-	}
+		if at := cancelledAt(t, oip); !at.Before(lapses) {
+			t.Errorf("work cancelled %v after the lease lapsed, want before it", at.Sub(lapses))
+		}
+	})
 }
 
 func TestRequeuePinsGenerations(t *testing.T) {
@@ -1652,47 +1676,49 @@ func TestObservedRequeueFreshnessGuard(t *testing.T) {
 }
 
 func TestCompleteDrainsActiveHeartbeat(t *testing.T) {
-	setLeaseIntervals(t, 30*time.Millisecond)
+	synctest.Test(t, func(t *testing.T) {
+		setLeaseIntervals(t, 30*time.Millisecond)
 
-	key := fmt.Sprintf("test-%d", rand.Int64())
-	gen := rand.Int64N(1<<40) + 1
+		key := fmt.Sprintf("test-%d", rand.Int64())
+		gen := rand.Int64N(1<<40) + 1
 
-	f := &fakeGCS{}
-	f.handler = func(call gcsCall) (int, string) {
-		switch {
-		case call.method == http.MethodPatch:
-			// Hold heartbeat updates open so Complete races an in-flight
-			// refresh; cancellation must abort it client-side.
-			time.Sleep(100 * time.Millisecond)
-			mg, _ := strconv.ParseInt(call.query.Get("ifMetagenerationMatch"), 10, 64)
-			return http.StatusOK, objectJSON(inProgressPrefix+key, gen, mg+1)
-		case call.method == http.MethodDelete && strings.Contains(call.path, "/o/"+deadLetterPrefix+key):
-			return http.StatusNotFound, errorJSON(http.StatusNotFound)
-		case call.method == http.MethodDelete && strings.Contains(call.path, "/o/"+inProgressPrefix+key):
-			return http.StatusNoContent, ""
+		f := &fakeGCS{}
+		f.handler = func(call gcsCall) (int, string) {
+			switch {
+			case call.method == http.MethodPatch:
+				// Hold heartbeat updates open so Complete races an in-flight
+				// refresh; cancellation must abort it client-side.
+				time.Sleep(100 * time.Millisecond)
+				mg, _ := strconv.ParseInt(call.query.Get("ifMetagenerationMatch"), 10, 64)
+				return http.StatusOK, objectJSON(inProgressPrefix+key, gen, mg+1)
+			case call.method == http.MethodDelete && strings.Contains(call.path, "/o/"+deadLetterPrefix+key):
+				return http.StatusNotFound, errorJSON(http.StatusNotFound)
+			case call.method == http.MethodDelete && strings.Contains(call.path, "/o/"+inProgressPrefix+key):
+				return http.StatusNoContent, ""
+			}
+			return http.StatusInternalServerError, errorJSON(http.StatusInternalServerError)
 		}
-		return http.StatusInternalServerError, errorJSON(http.StatusInternalServerError)
-	}
-	oip := newTestKey(t, newTestClient(t, f), key, gen, 1)
+		oip := newTestKey(t, newTestClient(t, f), key, gen, 1)
 
-	startHeartbeatForTest(t, oip)
+		startHeartbeatForTest(t, oip)
 
-	// Wait until at least one heartbeat update is in flight.
-	waitFor(t, func() bool {
-		_, ok := findCall(f.recorded(), http.MethodPatch, "/o/"+inProgressPrefix+key)
-		return ok
-	}, "an in-flight heartbeat update")
+		// Wait until at least one heartbeat update is in flight.
+		waitFor(t, func() bool {
+			_, ok := findCall(f.recorded(), http.MethodPatch, "/o/"+inProgressPrefix+key)
+			return ok
+		}, "an in-flight heartbeat update")
 
-	if err := oip.Complete(t.Context()); err != nil {
-		t.Fatalf("Complete() = %v, want nil", err)
-	}
+		if err := oip.Complete(t.Context()); err != nil {
+			t.Fatalf("Complete() = %v, want nil", err)
+		}
 
-	// Complete must have waited for the heartbeat goroutine to exit.
-	select {
-	case <-oip.heartbeatStopped:
-	default:
-		t.Error("heartbeat goroutine: got = running, want = stopped after Complete")
-	}
+		// Complete must have waited for the heartbeat goroutine to exit.
+		select {
+		case <-oip.heartbeatStopped:
+		default:
+			t.Error("heartbeat goroutine: got = running, want = stopped after Complete")
+		}
+	})
 }
 
 func TestRequeueRetriesWhenQueuedTwinVanishesMidMerge(t *testing.T) {
@@ -1758,63 +1784,65 @@ func TestRequeueRetriesWhenQueuedTwinVanishesMidMerge(t *testing.T) {
 // server-side state and applies the update (bumping the metageneration)
 // before the response is delayed past the per-attempt timeout.
 func TestHeartbeatSurvivesLandedButTimedOutRefresh(t *testing.T) {
-	// Generous intervals so the sequencing is deterministic under -race:
-	// per-attempt timeout 60ms, server response delay 150ms, lease 600ms.
-	origRefresh, origRetry := RefreshInterval, heartbeatRetryInterval
-	RefreshInterval, heartbeatRetryInterval = 200*time.Millisecond, 60*time.Millisecond
-	t.Cleanup(func() {
-		RefreshInterval, heartbeatRetryInterval = origRefresh, origRetry
+	synctest.Test(t, func(t *testing.T) {
+		// Generous intervals so the sequencing is deterministic under -race:
+		// per-attempt timeout 60ms, server response delay 150ms, lease 600ms.
+		origRefresh, origRetry := RefreshInterval, heartbeatRetryInterval
+		RefreshInterval, heartbeatRetryInterval = 200*time.Millisecond, 60*time.Millisecond
+		t.Cleanup(func() {
+			RefreshInterval, heartbeatRetryInterval = origRefresh, origRetry
+		})
+
+		key := fmt.Sprintf("test-%d", rand.Int64())
+		gen := rand.Int64N(1<<40) + 1
+
+		var mu sync.Mutex
+		metagen := int64(5)
+		patches := 0
+		f := &fakeGCS{}
+		f.handler = func(call gcsCall) (int, string) {
+			if call.method != http.MethodPatch {
+				return http.StatusInternalServerError, errorJSON(http.StatusInternalServerError)
+			}
+			mu.Lock()
+			if g, _ := strconv.ParseInt(call.query.Get("ifGenerationMatch"), 10, 64); g != 0 && g != gen {
+				mu.Unlock()
+				return http.StatusPreconditionFailed, errorJSON(http.StatusPreconditionFailed)
+			}
+			if mg, _ := strconv.ParseInt(call.query.Get("ifMetagenerationMatch"), 10, 64); mg != 0 && mg != metagen {
+				mu.Unlock()
+				return http.StatusPreconditionFailed, errorJSON(http.StatusPreconditionFailed)
+			}
+			// Preconditions hold: the write LANDS.
+			metagen++
+			patches++
+			n, mg := patches, metagen
+			mu.Unlock()
+			if n == 1 {
+				// The first refresh lands server-side, but the response arrives
+				// after the heartbeat's per-attempt timeout.
+				time.Sleep(150 * time.Millisecond)
+			}
+			return http.StatusOK, objectJSON(inProgressPrefix+key, gen, mg)
+		}
+		oip := newTestKey(t, newTestClient(t, f), key, gen, 5)
+
+		startHeartbeatForTest(t, oip)
+
+		waitFor(t, func() bool {
+			mu.Lock()
+			defer mu.Unlock()
+			return patches >= 1
+		}, "first (landed but slow) heartbeat update")
+
+		// Give the heartbeat time to run its retry against the now-stale
+		// recorded metageneration.
+		time.Sleep(300 * time.Millisecond)
+
+		if err := oip.Context().Err(); err != nil {
+			t.Errorf("owner context after landed-but-timed-out refresh: got = %v, want = nil (a stale recorded metageneration must not cancel healthy work)", err)
+		}
 	})
-
-	key := fmt.Sprintf("test-%d", rand.Int64())
-	gen := rand.Int64N(1<<40) + 1
-
-	var mu sync.Mutex
-	metagen := int64(5)
-	patches := 0
-	f := &fakeGCS{}
-	f.handler = func(call gcsCall) (int, string) {
-		if call.method != http.MethodPatch {
-			return http.StatusInternalServerError, errorJSON(http.StatusInternalServerError)
-		}
-		mu.Lock()
-		if g, _ := strconv.ParseInt(call.query.Get("ifGenerationMatch"), 10, 64); g != 0 && g != gen {
-			mu.Unlock()
-			return http.StatusPreconditionFailed, errorJSON(http.StatusPreconditionFailed)
-		}
-		if mg, _ := strconv.ParseInt(call.query.Get("ifMetagenerationMatch"), 10, 64); mg != 0 && mg != metagen {
-			mu.Unlock()
-			return http.StatusPreconditionFailed, errorJSON(http.StatusPreconditionFailed)
-		}
-		// Preconditions hold: the write LANDS.
-		metagen++
-		patches++
-		n, mg := patches, metagen
-		mu.Unlock()
-		if n == 1 {
-			// The first refresh lands server-side, but the response arrives
-			// after the heartbeat's per-attempt timeout.
-			time.Sleep(150 * time.Millisecond)
-		}
-		return http.StatusOK, objectJSON(inProgressPrefix+key, gen, mg)
-	}
-	oip := newTestKey(t, newTestClient(t, f), key, gen, 5)
-
-	startHeartbeatForTest(t, oip)
-
-	waitFor(t, func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return patches >= 1
-	}, "first (landed but slow) heartbeat update")
-
-	// Give the heartbeat time to run its retry against the now-stale
-	// recorded metageneration.
-	time.Sleep(300 * time.Millisecond)
-
-	if err := oip.Context().Err(); err != nil {
-		t.Errorf("owner context after landed-but-timed-out refresh: got = %v, want = nil (a stale recorded metageneration must not cancel healthy work)", err)
-	}
 }
 
 // TestObservedRequeueRemovesAbandonedTwin covers an orphan requeue of an
