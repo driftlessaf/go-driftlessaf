@@ -1584,6 +1584,7 @@ func (q *queuedKey) Priority() int64 {
 
 // Start implements workqueue.QueuedKey.
 func (q *queuedKey) Start(ctx context.Context) (workqueue.OwnedInProgressKey, error) {
+	claiming := time.Now()
 	// We'll move from the in-progress to the queued prefix.
 	srcObject := q.attrs.Name
 	key := strings.TrimPrefix(srcObject, queuedPrefix)
@@ -1689,9 +1690,18 @@ func (q *queuedKey) Start(ctx context.Context) (workqueue.OwnedInProgressKey, er
 		return nil, fmt.Errorf("claim of key %q landed after its lease's stop point", key)
 	}
 
+	// A requeue records its time in whole seconds, before it copies the key
+	// back, so the object it creates can be younger than scheduledStart.
+	queued := scheduledStart
+	if q.attrs.Created.After(queued) {
+		queued = q.attrs.Created
+	}
+
 	// start a process to heartbeat things, and set up a context that we can
 	// cancel if the heartbeat observes a loss in ownership.
-	oip.startHeartbeat(ctx)
+	oip.startHeartbeat(workqueue.WithClaimTiming(ctx, workqueue.ClaimTiming{
+		Queued: queued, Claiming: claiming, Claimed: time.Now(),
+	}))
 
 	return oip, nil
 }

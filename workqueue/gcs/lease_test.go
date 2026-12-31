@@ -2262,3 +2262,72 @@ func TestProtectedBackoffWithQueuedPush(t *testing.T) {
 		})
 	}
 }
+
+// TestStartTimesTheClaim claims a key whose copy takes a while, and reads the
+// timing its context carries. The key's wait starts at its creation, or at
+// its not-before if that is later.
+func TestStartTimesTheClaim(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		notBefore time.Duration // after the creation, unless zero
+		requeued  time.Duration // before the creation, unless zero
+	}{
+		{name: "queued to run at once"},
+		{name: "queued with a not-before", notBefore: 4 * time.Second},
+		{name: "requeued within a second", requeued: 250 * time.Millisecond},
+		{name: "requeued with a not-before", requeued: 250 * time.Millisecond, notBefore: 4 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const copyTakes = 3 * time.Second
+				// The fake clock starts on a whole second. A requeue's object is
+				// created on a fraction of one.
+				time.Sleep(tc.requeued)
+				created := time.Now()
+				metadata := map[string]string{}
+				if tc.requeued > 0 {
+					metadata[lastAttemptedKey] = strconv.FormatInt(created.Add(-tc.requeued).Unix(), 10)
+				}
+				if tc.notBefore > 0 {
+					metadata[notBeforeMetadataKey] = created.Add(tc.notBefore).UTC().Format(time.RFC3339)
+				}
+				qk := &queuedKey{
+					client: newTestClient(t, slowCopyGCS(copyTakes)),
+					attrs:  &keyAttrs{Name: queuedPrefix + "test-key", Created: created, Metadata: metadata},
+				}
+				time.Sleep(10 * time.Second)
+				claiming := time.Now()
+				owned, err := qk.Start(t.Context())
+				if err != nil {
+					t.Fatalf("Start() = %v", err)
+				}
+				oip := owned.(*inProgressKey)
+				defer func() {
+					oip.ownerCancel()
+					<-oip.heartbeatStopped
+				}()
+				got, ok := workqueue.ClaimTimingFromContext(owned.Context())
+				if !ok {
+					t.Fatal("the claimed key's context has no timing")
+				}
+				want := created
+				if tc.notBefore > 0 {
+					// A not-before is kept in whole seconds.
+					want = created.Add(tc.notBefore).Truncate(time.Second)
+				}
+				if !got.Queued.Equal(want) {
+					t.Errorf("queued: got = %v, want %v", got.Queued, want)
+				}
+				if !got.Claiming.Equal(claiming) {
+					t.Errorf("claiming: got = %v, want %v", got.Claiming, claiming)
+				}
+				if took := got.Claimed.Sub(got.Claiming); took < copyTakes {
+					t.Errorf("claim: got = %v, want at least the copy's %v", took, copyTakes)
+				}
+			})
+		})
+	}
+	if _, ok := workqueue.ClaimTimingFromContext(t.Context()); ok {
+		t.Error("ClaimTimingFromContext() without a claim: got a timing, want none")
+	}
+}
