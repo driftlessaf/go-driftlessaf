@@ -8,6 +8,7 @@ package statusmanager_test
 import (
 	"fmt"
 	"net/http/httptest"
+	"runtime/debug"
 	"strings"
 	"testing"
 
@@ -219,6 +220,13 @@ func TestStatusManagerWithoutRepositoryOverride(t *testing.T) {
 // bundle lives in the OCI registry only. So a 200 MB payload is not limited by
 // Rekor request size caps.
 func TestStatusManagerLargePayload(t *testing.T) {
+	// The race detector keeps about 2.5 bytes for each byte the heap ever
+	// reached, and does not give them back. The payload's dead copies would take
+	// this test past 10 GB, beside the compilers that run with it in CI. They are
+	// few and hold no pointers, so collecting them early costs no time.
+	gcPercent := debug.SetGCPercent(10)
+	t.Cleanup(func() { debug.SetGCPercent(gcPercent) })
+
 	local := statusmanagertesting.NewLocal(t)
 	ctx := t.Context()
 
